@@ -1,0 +1,99 @@
+"""Foundation tests for PortfolioIQ Phase 01."""
+
+from __future__ import annotations
+
+import importlib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from streamlit.testing.v1 import AppTest
+
+from portfolioiq.data import (
+    ALL_DEMO_COLUMNS,
+    DEFAULT_DEMO_CSV_PATH,
+    DEFAULT_START_PRICE,
+    SYNTHETIC_BENCHMARK_COLUMN,
+    generate_demo_prices,
+    load_demo_prices,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_package_modules_importable() -> None:
+    """All planned portfolioiq package modules import cleanly."""
+    module_names = [
+        "portfolioiq",
+        "portfolioiq.data",
+        "portfolioiq.metrics",
+        "portfolioiq.portfolio",
+        "portfolioiq.optimization",
+        "portfolioiq.benchmark",
+        "portfolioiq.stress",
+        "portfolioiq.charts",
+        "portfolioiq.reports",
+    ]
+    for name in module_names:
+        module = importlib.import_module(name)
+        assert module is not None
+
+
+def test_demo_dataset_reproducibility() -> None:
+    """Generating demo prices with the default seed is deterministic and matches the CSV."""
+    df_first = generate_demo_prices()
+    df_second = generate_demo_prices()
+    pd.testing.assert_frame_equal(df_first, df_second)
+
+    assert DEFAULT_DEMO_CSV_PATH.exists(), "data/demo_prices.csv must exist in repository."
+    df_csv = load_demo_prices(DEFAULT_DEMO_CSV_PATH)
+    pd.testing.assert_frame_equal(df_first, df_csv)
+
+
+def test_demo_dataset_schema_and_values() -> None:
+    """Demo dataset satisfies the Phase 01 data contract."""
+    df = load_demo_prices(DEFAULT_DEMO_CSV_PATH)
+
+    expected_columns = ["Date", *ALL_DEMO_COLUMNS]
+    assert list(df.columns) == expected_columns
+    assert SYNTHETIC_BENCHMARK_COLUMN in df.columns
+
+    # Approximately three years of weekday observations
+    assert 750 <= len(df) <= 800
+    assert (df["Date"].dt.day_of_week < 5).all()
+
+    # No missing values anywhere
+    assert not df.isna().any().any()
+
+    # Unique and strictly chronologically ordered dates
+    assert df["Date"].is_unique
+    assert df["Date"].is_monotonic_increasing
+
+    # Positive, finite prices with consistent starting price
+    price_values = df[list(ALL_DEMO_COLUMNS)].to_numpy(dtype=float)
+    assert np.isfinite(price_values).all()
+    assert (price_values > 0.0).all()
+    assert np.allclose(price_values[0], DEFAULT_START_PRICE)
+
+
+def test_demo_dataset_contains_simulated_downturn() -> None:
+    """Demo dataset includes at least one material simulated market downturn."""
+    df = load_demo_prices(DEFAULT_DEMO_CSV_PATH)
+    bench = df[SYNTHETIC_BENCHMARK_COLUMN]
+    running_max = bench.cummax()
+    drawdown = (bench - running_max) / running_max
+    # Ensure a meaningful simulated downturn (at least 8% peak-to-trough drop)
+    assert drawdown.min() <= -0.08
+
+
+def test_streamlit_app_startup() -> None:
+    """Streamlit application shell starts cleanly without runtime exceptions."""
+    app_path = REPO_ROOT / "app.py"
+    at = AppTest.from_file(str(app_path))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert len(at.title) >= 1
+    assert at.title[0].value == "PortfolioIQ"
+    assert any("Investment Portfolio & Risk Analyzer" in c.value for c in at.caption)
+    assert len(at.dataframe) >= 1
