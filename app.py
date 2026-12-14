@@ -1,10 +1,24 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 02 application)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 03 dashboard)."""
 
 from __future__ import annotations
+
+import hashlib
+import math
 
 import pandas as pd
 import streamlit as st
 
+from portfolioiq.charts import (
+    allocation_donut_figure,
+    correlation_heatmap_figure,
+    drawdown_figure,
+    investment_value_figure,
+    normalised_assets_figure,
+    portfolio_wealth_figure,
+    return_distribution_figure,
+    risk_contribution_figure,
+    weight_vs_risk_figure,
+)
 from portfolioiq.data import (
     SYNTHETIC_BENCHMARK_COLUMN,
     SYNTHETIC_SERIES_DESCRIPTIONS,
@@ -14,7 +28,19 @@ from portfolioiq.data import (
     load_demo_dataset,
     load_price_csv,
 )
-from portfolioiq.metrics import MetricError, metrics_summary
+from portfolioiq.metrics import (
+    MetricError,
+    drawdown_series,
+    metrics_summary,
+)
+from portfolioiq.portfolio import (
+    PortfolioAnalysis,
+    PortfolioError,
+    WeightValidationError,
+    build_portfolio_analysis,
+    equal_weights,
+    validate_weights,
+)
 
 PERCENT_METRIC_COLUMNS = (
     "total_return",
@@ -56,6 +82,42 @@ def _format_metrics(summary: pd.DataFrame) -> pd.DataFrame:
     return display
 
 
+def _format_percent(value: float) -> str:
+    """Format a decimal as a percentage or N/A when undefined."""
+    return "N/A" if pd.isna(value) else f"{value * 100:.2f}%"
+
+
+def _format_ratio(value: float) -> str:
+    """Format a ratio or N/A when undefined."""
+    return "N/A" if pd.isna(value) else f"{value:.2f}"
+
+
+def _format_decimal(value: float) -> str:
+    """Format a decimal volatility contribution or N/A when undefined."""
+    return "N/A" if pd.isna(value) else f"{value:.6f}"
+
+
+def _format_inr(value: float) -> str:
+    """Format a simulated INR amount (no currency conversion is implied)."""
+    return f"INR {value:,.0f}"
+
+
+def _hash_key(*parts: str) -> str:
+    """Return a short deterministic key for session-state namespacing."""
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def _dataset_signature(dataset: PriceDataset) -> str:
+    """Return a stable signature so widget state resets when the dataset changes."""
+    return _hash_key(
+        dataset.source_name,
+        str(dataset.start_date),
+        str(dataset.end_date),
+        ",".join(dataset.asset_names),
+        str(dataset.is_synthetic),
+    )
+
+
 def _render_dataset_overview(dataset: PriceDataset) -> None:
     """Render dataset dates, observation count, and available identifiers."""
     col1, col2, col3 = st.columns(3)
@@ -91,8 +153,8 @@ def _render_disclaimers(dataset: PriceDataset) -> None:
         )
     st.caption(
         "Daily-frequency assumption: returns are calculated from consecutive daily "
-        "observations. Volatility and Sharpe are annualised with 252 trading periods; "
-        "CAGR uses actual elapsed calendar time (365.25 days/year)."
+        "observations. Portfolio returns assume constant target weights with daily "
+        "rebalancing and exclude transaction costs, taxes, and slippage."
     )
     st.caption(
         "Historical performance—real or synthetic—is not indicative of future results."
@@ -102,17 +164,17 @@ def _render_disclaimers(dataset: PriceDataset) -> None:
 def _render_demo_preview(dataset: PriceDataset) -> None:
     """Show a small synthetic preview and the series dictionary without clutter."""
     with st.expander("Synthetic dataset preview (first 10 rows)"):
-        st.dataframe(dataset.prices.head(10), use_container_width=True, hide_index=True)
+        st.dataframe(dataset.prices.head(10), width="stretch", hide_index=True)
         if dataset.benchmark is not None:
             benchmark_preview = dataset.benchmark.head(10).rename("Benchmark").reset_index()
-            st.dataframe(benchmark_preview, use_container_width=True, hide_index=True)
+            st.dataframe(benchmark_preview, width="stretch", hide_index=True)
         dictionary = pd.DataFrame(
             [
                 {"Identifier": name, "Description": description}
                 for name, description in SYNTHETIC_SERIES_DESCRIPTIONS.items()
             ]
         )
-        st.dataframe(dictionary, use_container_width=True, hide_index=True)
+        st.dataframe(dictionary, width="stretch", hide_index=True)
 
 
 def _load_uploaded_dataset(
@@ -148,8 +210,328 @@ def _load_uploaded_dataset(
     return dataset
 
 
+def _render_equal_allocation(selected_assets: list[str]) -> pd.Series:
+    """Render equal-weight allocation context and return validated weights."""
+    weights = equal_weights(selected_assets)
+    per_asset = 100.0 / len(selected_assets)
+    st.caption(
+        f"Equal weight: {per_asset:.2f}% per asset across {len(selected_assets)} "
+        "asset(s)."
+    )
+    st.caption("Allocation total: 100.00% | Remaining unallocated: 0.00%")
+    return weights
+
+
+def _render_custom_allocation(
+    selected_assets: list[str], dataset_signature: str
+) -> pd.Series | None:
+    """Render the editable custom allocation table and return applied weights."""
+    selection_key = _hash_key(dataset_signature, *selected_assets)
+    state_key = f"applied_weights_{selection_key}"
+    version_key = f"applied_weights_version_{selection_key}"
+    version = int(st.session_state.get(version_key, 0))
+
+    applied = st.session_state.get(state_key)
+    if applied is not None:
+        try:
+            base_weights = validate_weights(applied, selected_assets)
+        except WeightValidationError:
+            st.session_state.pop(state_key, None)
+            applied = None
+            base_weights = equal_weights(selected_assets)
+    else:
+        base_weights = equal_weights(selected_assets)
+
+    editor_source = pd.DataFrame(
+        {
+            "Asset": list(selected_assets),
+            "Weight (%)": base_weights.loc[list(selected_assets)].to_numpy(dtype=float)
+            * 100.0,
+        }
+    )
+    edited = st.data_editor(
+        editor_source,
+        hide_index=True,
+        width="stretch",
+        disabled=["Asset"],
+        key=f"weights_editor_{selection_key}_{version}",
+        column_config={
+            "Weight (%)": st.column_config.NumberColumn(
+                min_value=0.0,
+                max_value=100.0,
+                step=1.0,
+                format="%.2f",
+            )
+        },
+    )
+    raw_weights = {
+        str(row["Asset"]): float(row["Weight (%)"]) for _, row in edited.iterrows()
+    }
+    total = float(sum(raw_weights.values()))
+    remaining = 100.0 - total
+
+    col_total, col_remaining = st.columns(2)
+    col_total.metric("Allocation total", f"{total:.2f}%")
+    col_remaining.metric("Remaining unallocated", f"{remaining:.2f}%")
+    if abs(remaining) > 0.005:
+        st.warning(
+            "Allocation does not total 100%. Adjust the weights before applying; "
+            "weights are never silently redistributed."
+        )
+
+    apply_col, reset_col = st.columns(2)
+    if apply_col.button(
+        "Apply custom weights",
+        type="primary",
+        key=f"apply_weights_{selection_key}_{version}",
+    ):
+        try:
+            validated = validate_weights(
+                {asset: value / 100.0 for asset, value in raw_weights.items()},
+                selected_assets,
+            )
+        except WeightValidationError as exc:
+            st.error(f"Invalid allocation: {exc}")
+            return None
+        st.session_state[state_key] = validated.to_dict()
+        st.session_state[version_key] = version + 1
+        st.rerun()
+
+    if reset_col.button(
+        "Reset to equal weights",
+        key=f"reset_weights_{selection_key}_{version}",
+    ):
+        st.session_state[state_key] = equal_weights(selected_assets).to_dict()
+        st.session_state[version_key] = version + 1
+        st.rerun()
+
+    if applied is None:
+        st.info(
+            "Enter weights totalling 100% and click Apply custom weights to calculate "
+            "portfolio analytics."
+        )
+        return None
+
+    st.caption("Portfolio analytics use the last applied allocation.")
+    return validate_weights(applied, selected_assets)
+
+
+def _render_overview(
+    dataset: PriceDataset,
+    analysis: PortfolioAnalysis,
+    *,
+    risk_free_rate_pct: float,
+    initial_investment: float,
+) -> None:
+    """Render the overview tab."""
+    _render_dataset_overview(dataset)
+    _render_disclaimers(dataset)
+    if dataset.is_synthetic:
+        _render_demo_preview(dataset)
+
+    performance = analysis.performance
+    columns = st.columns(5)
+    columns[0].metric("Total Return", _format_percent(performance["total_return"]))
+    columns[1].metric("CAGR", _format_percent(performance["cagr"]))
+    columns[2].metric(
+        "Annualised Volatility", _format_percent(performance["annualised_volatility"])
+    )
+    columns[3].metric(
+        "Sharpe Ratio", _format_ratio(performance["annualised_sharpe"])
+    )
+    columns[4].metric(
+        "Maximum Drawdown", _format_percent(performance["max_drawdown"])
+    )
+    st.caption(
+        f"Analysis period: {analysis.start_date.date()} to {analysis.end_date.date()} | "
+        f"Risk-free rate: {risk_free_rate_pct:.2f}% (illustrative) | "
+        f"Data source: {dataset.source_name} | Rebalancing: daily target weights"
+    )
+
+    st.plotly_chart(
+        portfolio_wealth_figure(analysis.wealth),
+        width="stretch",
+        key="overview_wealth_chart",
+    )
+
+    left, right = st.columns(2)
+    with left:
+        st.plotly_chart(
+            allocation_donut_figure(analysis.weights),
+            width="stretch",
+            key="overview_allocation_chart",
+        )
+    with right:
+        allocation_table = pd.DataFrame(
+            {
+                "Asset": [str(asset) for asset in analysis.weights.index],
+                "Target Weight": [
+                    f"{value * 100:.2f}%" for value in analysis.weights.to_numpy()
+                ],
+            }
+        )
+        st.dataframe(allocation_table, hide_index=True, width="stretch")
+        st.caption(
+            "Target weights are held constant through daily rebalancing in this "
+            "historical simulation."
+        )
+
+    investment_values = analysis.wealth / analysis.wealth.iloc[0] * initial_investment
+    final_value = float(investment_values.iloc[-1])
+    st.info(
+        f"Hypothetical simulation: {_format_inr(initial_investment)} invested at the "
+        f"start would be {_format_inr(final_value)} at the end of this historical "
+        "period. This is a simulation, not an actual investment result."
+    )
+
+
+def _render_performance(
+    analysis: PortfolioAnalysis,
+    asset_prices: pd.DataFrame,
+    initial_investment: float,
+) -> None:
+    """Render the performance tab."""
+    st.plotly_chart(
+        portfolio_wealth_figure(analysis.wealth),
+        width="stretch",
+        key="performance_wealth_chart",
+    )
+    st.plotly_chart(
+        normalised_assets_figure(asset_prices),
+        width="stretch",
+        key="performance_normalised_chart",
+    )
+    st.plotly_chart(
+        drawdown_figure(drawdown_series(analysis.wealth)),
+        width="stretch",
+        key="performance_drawdown_chart",
+    )
+    st.plotly_chart(
+        return_distribution_figure(analysis.portfolio_returns),
+        width="stretch",
+        key="performance_distribution_chart",
+    )
+
+    investment_values = analysis.wealth / analysis.wealth.iloc[0] * initial_investment
+    st.plotly_chart(
+        investment_value_figure(investment_values),
+        width="stretch",
+        key="performance_investment_chart",
+    )
+
+    performance = analysis.performance
+    columns = st.columns(2)
+    columns[0].metric(
+        "Historical Arithmetic Annualised Return (estimate)",
+        _format_percent(performance["arithmetic_annualised_return"]),
+    )
+    columns[1].metric(
+        "Return Observations", f"{int(performance['return_observations'])}"
+    )
+    st.caption(
+        "The arithmetic estimate is the mean daily portfolio return multiplied by 252. "
+        "It is a historical estimate, not a forecast, and differs from CAGR."
+    )
+
+
+def _render_risk(analysis: PortfolioAnalysis) -> None:
+    """Render the risk and diversification tab."""
+    st.markdown("**Annualised Covariance Matrix**")
+    st.dataframe(
+        analysis.covariance.map(lambda value: f"{value:.6f}"),
+        width="stretch",
+    )
+
+    st.plotly_chart(
+        correlation_heatmap_figure(analysis.correlation),
+        width="stretch",
+        key="risk_correlation_chart",
+    )
+
+    st.markdown("**Risk Contributions**")
+    volatility = analysis.annualised_volatility
+    if not math.isfinite(volatility) or volatility <= 0.0:
+        st.warning(
+            "Portfolio volatility is zero, so marginal and component risk "
+            "contributions are undefined (N/A)."
+        )
+    else:
+        st.plotly_chart(
+            risk_contribution_figure(analysis.risk_contributions),
+            width="stretch",
+            key="risk_contribution_chart",
+        )
+        st.plotly_chart(
+            weight_vs_risk_figure(analysis.risk_contributions),
+            width="stretch",
+            key="risk_weight_vs_risk_chart",
+        )
+
+    contributions = analysis.risk_contributions
+    formatted = pd.DataFrame(index=contributions.index)
+    formatted["Weight"] = [
+        _format_percent(value) for value in contributions["weight"].to_numpy()
+    ]
+    formatted["Annualised Volatility"] = [
+        _format_percent(value)
+        for value in contributions["annualised_volatility"].to_numpy()
+    ]
+    formatted["Marginal Risk Contribution"] = [
+        _format_decimal(value)
+        for value in contributions["marginal_risk_contribution"].to_numpy()
+    ]
+    formatted["Component Risk Contribution"] = [
+        _format_decimal(value)
+        for value in contributions["component_risk_contribution"].to_numpy()
+    ]
+    formatted["Percentage Risk Contribution"] = [
+        _format_percent(value)
+        for value in contributions["percent_risk_contribution"].to_numpy()
+    ]
+    st.dataframe(formatted, width="stretch")
+
+    diversification = analysis.diversification_ratio
+    concentration = analysis.concentration
+    columns = st.columns(3)
+    columns[0].metric("Diversification Ratio", _format_ratio(diversification))
+    columns[1].metric("HHI", f"{concentration['hhi']:.4f}")
+    columns[2].metric(
+        "Effective Holdings", f"{concentration['effective_holdings']:.2f}"
+    )
+    st.caption(
+        "Diversification ratio = weighted average asset volatility / portfolio "
+        "volatility. HHI and effective holdings measure allocation concentration, "
+        "which is distinct from actual risk diversification."
+    )
+    st.caption(
+        "Component contributions sum to portfolio volatility; percentage "
+        "contributions sum to 100%. Negative contributions are preserved."
+    )
+
+
+def _render_asset_analysis(
+    dataset: PriceDataset,
+    *,
+    risk_free_rate_pct: float,
+) -> None:
+    """Render the preserved Phase 02 asset-level metrics table."""
+    try:
+        summary = metrics_summary(
+            dataset.prices,
+            risk_free_rate_annual=risk_free_rate_pct / 100.0,
+        )
+    except MetricError as exc:
+        st.error(f"Could not calculate asset metrics: {exc}")
+        return
+    st.dataframe(_format_metrics(summary), width="stretch")
+    st.caption(
+        "Asset-level metrics cover all investable assets in the dataset. A designated "
+        "benchmark is excluded. Undefined metrics are displayed as N/A."
+    )
+
+
 def main() -> None:
-    """Render the Phase 02 PortfolioIQ application."""
+    """Render the Phase 03 PortfolioIQ dashboard."""
     st.set_page_config(
         page_title="PortfolioIQ — Investment Portfolio & Risk Analyzer",
         layout="wide",
@@ -217,9 +599,9 @@ def main() -> None:
             )
 
     st.info(
-        "Phase 02 scope: validated CSV ingestion and historical per-asset metrics. "
-        "Portfolio weighting, optimisation, benchmark comparison, stress testing and "
-        "report generation remain planned for later phases."
+        "Phase 03 scope: portfolio construction, historical performance, diversification "
+        "and risk analytics. Optimisation, efficient frontiers, benchmark comparison, "
+        "stress testing and report exports remain planned for later phases."
     )
 
     if data_source == "Synthetic Demo Mode":
@@ -228,14 +610,9 @@ def main() -> None:
         except DataValidationError as exc:
             st.error(f"Could not load the synthetic demo dataset: {exc}")
             return
-
-        st.subheader("Synthetic Demo Dataset")
-        _render_dataset_overview(dataset)
-        _render_disclaimers(dataset)
-        _render_demo_preview(dataset)
     else:
-        st.subheader("Uploaded Historical Dataset")
         if uploaded_prices is None:
+            st.subheader("Uploaded Historical Dataset")
             st.info(
                 "Upload a daily historical price CSV in the sidebar (`Date` followed by "
                 "one or more asset columns) to calculate metrics."
@@ -244,26 +621,86 @@ def main() -> None:
         dataset = _load_uploaded_dataset(uploaded_prices, uploaded_benchmark, benchmark_column)
         if dataset is None:
             return
-        _render_dataset_overview(dataset)
-        _render_disclaimers(dataset)
 
-    st.subheader("Historical Asset Metrics")
-    try:
-        summary = metrics_summary(
-            dataset.prices,
-            risk_free_rate_annual=risk_free_rate_pct / 100.0,
-        )
-    except MetricError as exc:
-        st.error(f"Could not calculate metrics: {exc}")
+    if not dataset.asset_names:
+        st.error("No investable assets are available in this dataset.")
         return
 
-    st.caption(
-        f"Risk-free rate used for Sharpe: {risk_free_rate_pct:.2f}% annual "
-        "(illustrative assumption, not a verified current market rate). "
-        "Metrics are shown as decimals internally and formatted as percentages here. "
-        "Undefined metrics are displayed as N/A."
+    dataset_signature = _dataset_signature(dataset)
+    with st.sidebar:
+        st.divider()
+        st.header("Portfolio Setup")
+        selected_assets = st.multiselect(
+            "Investable assets",
+            options=dataset.asset_names,
+            default=dataset.asset_names,
+            key=f"selected_assets_{dataset_signature}",
+        )
+        allocation_mode = st.radio(
+            "Allocation mode",
+            options=("Equal weight", "Custom weights"),
+            index=0,
+            key=f"allocation_mode_{dataset_signature}",
+        )
+        initial_investment = st.number_input(
+            "Hypothetical initial investment (INR)",
+            min_value=1.0,
+            value=100000.0,
+            step=5000.0,
+            key=f"initial_investment_{dataset_signature}",
+            help=(
+                "Used only for the simulated investment-value chart. It does not imply "
+                "currency conversion of uploaded asset prices."
+            ),
+        )
+        st.caption(
+            "Portfolio analytics assume constant target weights with daily rebalancing "
+            "and exclude transaction costs, taxes, and slippage."
+        )
+
+    if not selected_assets:
+        st.warning("Select at least one investable asset to build a portfolio.")
+        return
+    if not math.isfinite(initial_investment) or initial_investment <= 0.0:
+        st.error("The hypothetical initial investment must be positive and finite.")
+        return
+
+    st.subheader("Portfolio Allocation")
+    if allocation_mode == "Equal weight":
+        weights = _render_equal_allocation(selected_assets)
+    else:
+        weights = _render_custom_allocation(selected_assets, dataset_signature)
+
+    if weights is None:
+        return
+
+    portfolio_prices = dataset.prices[["Date", *selected_assets]]
+    try:
+        analysis = build_portfolio_analysis(
+            portfolio_prices,
+            weights,
+            risk_free_rate_annual=risk_free_rate_pct / 100.0,
+        )
+    except (PortfolioError, MetricError) as exc:
+        st.error(f"Could not calculate portfolio analytics: {exc}")
+        return
+
+    overview_tab, performance_tab, risk_tab, asset_tab = st.tabs(
+        ["Overview", "Performance", "Risk & Diversification", "Asset Analysis"]
     )
-    st.dataframe(_format_metrics(summary), use_container_width=True)
+    with overview_tab:
+        _render_overview(
+            dataset,
+            analysis,
+            risk_free_rate_pct=risk_free_rate_pct,
+            initial_investment=initial_investment,
+        )
+    with performance_tab:
+        _render_performance(analysis, portfolio_prices, initial_investment)
+    with risk_tab:
+        _render_risk(analysis)
+    with asset_tab:
+        _render_asset_analysis(dataset, risk_free_rate_pct=risk_free_rate_pct)
 
 
 if __name__ == "__main__":

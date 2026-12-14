@@ -97,3 +97,69 @@ def test_streamlit_app_startup() -> None:
     assert at.title[0].value == "PortfolioIQ"
     assert any("Investment Portfolio & Risk Analyzer" in c.value for c in at.caption)
     assert len(at.dataframe) >= 1
+
+
+def test_streamlit_phase03_dashboard_sections() -> None:
+    """The Phase 03 dashboard renders tabs, KPI cards, and portfolio tables."""
+    app_path = REPO_ROOT / "app.py"
+    at = AppTest.from_file(str(app_path))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert [tab.label for tab in at.tabs] == [
+        "Overview",
+        "Performance",
+        "Risk & Diversification",
+        "Asset Analysis",
+    ]
+    metric_labels = [metric.label for metric in at.metric]
+    for label in (
+        "Total Return",
+        "CAGR",
+        "Annualised Volatility",
+        "Sharpe Ratio",
+        "Maximum Drawdown",
+        "Diversification Ratio",
+        "HHI",
+        "Effective Holdings",
+    ):
+        assert label in metric_labels
+    assert len(at.dataframe) >= 5
+
+
+def test_streamlit_custom_allocation_with_applied_weights() -> None:
+    """An applied custom allocation renders analytics without runtime errors."""
+    import app as app_module
+    from portfolioiq.data import load_demo_dataset
+
+    dataset = load_demo_dataset()
+    signature = app_module._dataset_signature(dataset)
+    selection_key = app_module._hash_key(signature, *dataset.asset_names)
+    weights = {asset: 0.0 for asset in dataset.asset_names}
+    weights[dataset.asset_names[0]] = 1.0
+
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.session_state[f"applied_weights_{selection_key}"] = weights
+    at.session_state[f"allocation_mode_{signature}"] = "Custom weights"
+    at.run(timeout=30)
+
+    assert not at.exception
+    metric_pairs = {metric.label: metric.value for metric in at.metric}
+    assert metric_pairs["Allocation total"] == "100.00%"
+    assert metric_pairs["Remaining unallocated"] == "0.00%"
+    assert "Total Return" in metric_pairs
+
+
+def test_streamlit_custom_allocation_without_apply_shows_prompt() -> None:
+    """Custom mode does not silently calculate before weights are applied."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.radio[1].set_value("Custom weights").run(timeout=30)
+
+    assert not at.exception
+    assert any(
+        "Apply custom weights" in info.value for info in at.info
+    )
+    metric_labels = [metric.label for metric in at.metric]
+    assert "Allocation total" in metric_labels
+    assert "Total Return" not in metric_labels

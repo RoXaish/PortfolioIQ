@@ -230,7 +230,10 @@ def cagr(
     growth = float(series.iloc[-1] / series.iloc[0])
     if not math.isfinite(growth) or growth <= 0.0:
         return float("nan")
-    return float(growth ** (1.0 / elapsed_years) - 1.0)
+    try:
+        return float(growth ** (1.0 / elapsed_years) - 1.0)
+    except OverflowError:
+        return float("nan")
 
 
 def annualised_volatility(
