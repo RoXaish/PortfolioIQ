@@ -1,40 +1,148 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 02** | Phase 01: Foundation and Architecture
+**Project 52 — Week 02** | Phase 02: Data Ingestion & Financial Metrics Engine
 
-PortfolioIQ is a transparent, mathematically grounded financial analytics application built with Python and Streamlit to help users understand portfolio performance, investment risk, diversification, and asset allocation.
+PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
+Python and Streamlit to help users understand portfolio performance, investment risk,
+diversification, and asset allocation.
 
 ---
 
 ## Problem Statement
 
-Individual investors and learners often evaluate portfolios using fragmented spreadsheets or opaque black-box tools that hide key assumptions (such as annualisation factors, rebalancing frequency, missing-data handling, or risk-free rate conventions). PortfolioIQ provides a clean, reproducible, open-source analytics environment where every calculation convention is explicit and verifiable.
+Individual investors and learners often evaluate portfolios using fragmented spreadsheets or
+opaque black-box tools that hide key assumptions (such as annualisation factors, rebalancing
+frequency, missing-data handling, or risk-free rate conventions). PortfolioIQ provides a clean,
+reproducible, open-source analytics environment where every calculation convention is explicit
+and verifiable.
 
 ---
 
 ## Current Status vs. Planned Functionality
 
-### Implemented in Phase 01 (Current)
-- Modular `portfolioiq` Python package skeleton (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`, `stress`, `charts`, `reports`).
-- Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) generated via `portfolioiq/data.py`.
-- Minimal Streamlit application shell (`app.py`) with:
-  - PortfolioIQ branding and finance-oriented theme (`.streamlit/config.toml`).
-  - Sidebar switching between **Synthetic Demo Mode** and **Upload Historical CSV**.
-  - Preview of the synthetic dataset and series dictionary.
-  - Educational-use disclaimer and explicit Phase 01 status notice.
-- Foundation test suite (`tests/test_foundation.py`) including Streamlit `AppTest` startup verification.
-- Ruff linting and pytest configuration (`pyproject.toml`) with GitHub Actions CI (`.github/workflows/ci.yml`).
+### Implemented (Phases 01–02)
+- Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
+  `stress`, `charts`, `reports`).
+- Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
+  fictional assets and one synthetic Nifty 50-style benchmark.
+- Validated CSV ingestion for local files, raw bytes, file-like objects, Streamlit uploads, and
+  separate benchmark files.
+- Financial metrics engine: simple and cumulative returns, wealth index, total return, CAGR,
+  annualised volatility, annualised Sharpe ratio, drawdown path, maximum drawdown, covariance
+  matrix, and Pearson correlation matrix.
+- Streamlit application shell with demo mode, uploaded-CSV mode, validation feedback, dataset
+  overview, configurable risk-free rate, and a per-asset metrics table.
+- Foundation, ingestion, metrics, and Streamlit `AppTest` test suites.
+- Ruff linting, pytest with coverage, and GitHub Actions CI.
 
-### Planned for Phase 02+ (Not Yet Implemented)
-1. Historical cumulative returns and CAGR.
-2. Annualised volatility and Sharpe ratio.
-3. Maximum drawdown and drawdown visualisation.
-4. Covariance matrix and correlation heatmap.
-5. Constrained portfolio optimisation (long-only, sum-to-one) and efficient frontier visualisation.
-6. Nifty 50 / custom benchmark comparison (alpha, beta, tracking error, information ratio).
-7. Historical and hypothetical market stress testing.
-8. Full Financial Data Contract validation for uploaded asset and benchmark CSVs.
-9. Downloadable analysis reports.
+### Planned for Phase 03+ (Not Yet Implemented)
+1. Portfolio weighting and daily-rebalanced portfolio returns.
+2. Constrained portfolio optimisation (long-only, sum-to-one) and efficient frontier.
+3. Benchmark comparison (alpha, beta, tracking error, information ratio).
+4. Historical and hypothetical market stress testing.
+5. Interactive Plotly visualisations and downloadable reports.
+6. Full report exports.
+
+---
+
+## Supported CSV Format
+
+Asset prices are supplied as daily observations with a `Date` column followed by one or more asset
+price columns:
+
+```csv
+Date,ALPHA_EQ,BETA_VAL,GAMMA_BND
+2023-01-02,100.00,100.00,100.00
+2023-01-03,100.48,99.53,100.22
+2023-01-04,100.71,99.45,100.23
+```
+
+- **Benchmark in the same file:** provide a benchmark column name in the sidebar. That column is
+  designated as the benchmark and excluded from the investable asset set.
+- **Separate benchmark file:** upload a CSV with `Date` plus one benchmark column, or specify which
+  column is the benchmark when several are present:
+
+```csv
+Date,MY_BENCHMARK
+2023-01-02,100.00
+2023-01-03,99.19
+```
+
+- Dates must be unique and are sorted chronologically after validation.
+- An uploaded benchmark is **never** automatically treated as the actual Nifty 50 or any real
+  index. The designation must be made explicitly by the user.
+
+---
+
+## Data Validation Rules
+
+Ingestion rejects data rather than silently repairing it:
+
+- Empty files, header-only files, and files with no data rows.
+- Missing `Date` column or multiple Date-like columns.
+- Missing, invalid, or duplicate observation dates.
+- Duplicate asset or column names.
+- Malformed or ragged CSV rows.
+- Non-numeric price values.
+- Missing prices (never forward-filled, interpolated, or silently dropped).
+- Zero, negative, `inf`, and `-inf` prices.
+- Datasets below the minimum observation count.
+- Uploads exceeding the size limit (5 MB) or the column/observation limits (200 columns,
+  100,000 observations).
+- UTF-8 BOM and surrounding column-name whitespace are handled.
+- Errors are reported with actionable, user-facing messages.
+
+**Trading-frequency assumption:** input data is treated as daily observations. Returns are computed
+from consecutive valid daily observations. Missing trading dates are never interpreted as zero
+returns.
+
+---
+
+## Implemented Financial Metrics
+
+All functions live in `portfolioiq/metrics.py`, are independent of Streamlit, and store returns and
+percentage-based metrics as **decimals** (e.g. `0.05` means 5%). Percentages are formatted only at
+the presentation layer.
+
+| Metric | Formula / convention |
+| --- | --- |
+| Simple periodic return | `r[t] = P[t] / P[t-1] - 1` |
+| Cumulative return | `prod(1 + r[t]) - 1` |
+| Wealth index | `P[t] / P[0] * initial_wealth` (initial wealth = 100 by default; includes the first observation) |
+| Total return | `Final price / Initial price - 1` |
+| CAGR | `(Final wealth / Initial wealth) ** (1 / elapsed_years) - 1`, using actual elapsed calendar time and 365.25 days/year |
+| Annualised volatility | `std(daily returns, ddof=1) * sqrt(252)` |
+| Annualised Sharpe ratio | `mean(daily excess) / std(daily excess, ddof=1) * sqrt(252)` with `daily_rf = (1 + annual_rf) ** (1/252) - 1` |
+| Drawdown series | `wealth / running_peak - 1` |
+| Maximum drawdown | Minimum of the drawdown series (negative or zero) |
+| Covariance matrix | Sample covariance (`ddof=1`) of aligned daily returns, optionally `* 252` |
+| Correlation matrix | Pearson correlation of aligned daily returns |
+
+### Conventions
+- **Annualisation:** volatility and Sharpe use **252 trading periods per year**. CAGR uses actual
+  elapsed calendar time (365.25 days/year), not the number of rows.
+- **Risk-free rate:** configurable annual rate, converted to a geometrically equivalent daily rate.
+  Rates less than or equal to `-100%` are rejected. The default `6%` in the application is an
+  **illustrative assumption**, not a verified current market rate.
+- **Drawdown sign:** drawdowns are negative (or zero) decimals. Maximum drawdown is therefore
+  negative (e.g. `-0.10` for a 10% peak-to-trough decline).
+- **Undefined metrics:** constant-return series have zero volatility and an **undefined** Sharpe
+  ratio (`NaN`, displayed as `N/A`). Correlation with a constant series is also `NaN`. Undefined
+  values are never replaced with a misleading zero or infinity.
+- **Insufficient data:** return-based metrics require at least two prices; the summary reports
+  `NaN` when fewer observations are available.
+- **Non-finite inputs:** missing, infinite, zero, or negative prices are rejected explicitly.
+
+### Adjusted-price limitation
+Adjusted or total-return-consistent price series are preferred. Unadjusted prices omit
+dividends and corporate actions, which can understate total returns or create artificial price
+jumps around splits and bonus issues. PortfolioIQ does not adjust prices itself and does not infer
+corporate actions.
+
+### Undefined metric representation
+Internally, undefined metrics are `NaN`. In the Streamlit table they are shown as `N/A`.
+Returns, volatility, and drawdown are displayed as percentages; the Sharpe ratio is displayed as a
+decimal ratio (e.g. `0.85`).
 
 ---
 
@@ -42,64 +150,57 @@ Individual investors and learners often evaluate portfolios using fragmented spr
 
 ```text
 PortfolioIQ/
-├── app.py                     # Streamlit application entry point (Phase 01 shell)
+├── app.py                     # Streamlit application entry point
 ├── portfolioiq/
 │   ├── __init__.py
-│   ├── data.py                # Data contracts & deterministic synthetic demo generator
-│   ├── metrics.py             # Planned: return, volatility, Sharpe, drawdown metrics
-│   ├── portfolio.py           # Planned: portfolio weights & daily rebalancing logic
-│   ├── optimization.py        # Planned: constrained Markowitz optimisation & frontier
-│   ├── benchmark.py           # Planned: benchmark date alignment & comparison
-│   ├── stress.py              # Planned: historical & hypothetical stress testing
+│   ├── data.py                # CSV ingestion, validation, demo data generation
+│   ├── metrics.py             # Returns, risk, drawdown, covariance, summary
+│   ├── portfolio.py           # Planned: weights & daily rebalancing
+│   ├── optimization.py        # Planned: constrained optimisation & frontier
+│   ├── benchmark.py           # Planned: benchmark alignment & comparison
+│   ├── stress.py              # Planned: stress testing
 │   ├── charts.py              # Planned: Plotly visualisations
-│   └── reports.py             # Planned: downloadable analysis reports
+│   └── reports.py             # Planned: downloadable reports
 ├── data/
 │   └── demo_prices.csv        # Persisted deterministic synthetic dataset
 ├── tests/
 │   ├── __init__.py
-│   └── test_foundation.py     # Phase 01 foundation & AppTest suite
+│   ├── test_foundation.py     # Package, dataset, and app startup tests
+│   ├── test_data.py           # CSV ingestion and validation tests
+│   └── test_metrics.py        # Financial metric tests
 ├── .streamlit/
-│   └── config.toml            # Streamlit theme & browser configuration
+│   └── config.toml
 ├── .github/
-│   └── workflows/
-│       └── ci.yml             # GitHub Actions CI (Ruff + pytest)
+│   └── workflows/ci.yml
 ├── .gitignore
 ├── requirements.txt           # Pinned runtime dependencies
 ├── requirements-dev.txt       # Pinned development dependencies
-├── pyproject.toml             # Project metadata, Ruff, and pytest config
+├── pyproject.toml
 ├── README.md
-└── LICENSE                    # MIT License
+└── LICENSE
 ```
 
 ---
 
 ## Installation
 
-1. Clone the repository and navigate to the project directory.
-2. Create and activate a Python 3.11+ virtual environment:
+PortfolioIQ targets **Python 3.12** (the pinned NumPy and SciPy releases require Python 3.12+).
 
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-
-3. Install runtime and development dependencies:
-
-   ```powershell
-   pip install -r requirements.txt -r requirements-dev.txt
-   ```
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt -r requirements-dev.txt
+```
 
 ---
 
 ## Local Execution
 
-Run the Streamlit application locally:
-
 ```powershell
 streamlit run app.py
 ```
 
-To regenerate the deterministic synthetic demo dataset (`data/demo_prices.csv`):
+Regenerate the deterministic synthetic demo dataset:
 
 ```powershell
 python -m portfolioiq.data
@@ -107,47 +208,32 @@ python -m portfolioiq.data
 
 ---
 
-## Test & Lint Execution
-
-Run the test suite:
+## Tests, Linting & Coverage
 
 ```powershell
 pytest
-```
-
-Run Ruff linting:
-
-```powershell
 ruff check .
+pytest --cov=portfolioiq.data --cov=portfolioiq.metrics --cov-report=term-missing
 ```
-
----
-
-## Financial Calculation Conventions (Data Contract)
-
-All future analytical phases adhere to the following documented conventions:
-
-- **Input Data**: Daily historical asset prices in CSV format (`Date` column followed by one column per asset). An optional separate benchmark CSV is supported.
-- **Price Validity**: Prices must be strictly positive and finite. Dates must be unique and chronologically ordered after validation.
-- **Adjusted Prices**: Adjusted or total-return-consistent price series are preferred. Unadjusted prices omit dividends/corporate actions and can understate total returns or introduce artificial price jumps.
-- **Returns & Missing Data**: Simple daily returns are calculated from consecutive valid observations. Missing prices are never silently forward-filled.
-- **Annualisation**: Volatility and Sharpe ratio annualisation use **252 trading periods per year**. CAGR uses **actual elapsed calendar time**.
-- **Risk-Free Rate**: Configurable annual rate, converted to a geometrically equivalent daily risk-free rate.
-- **Portfolio Constraints & Rebalancing**: Weights must be non-negative and sum to `1.0` (no short selling or leverage in the MVP). Default portfolio calculations assume **daily rebalancing**.
-- **Benchmark Alignment**: Portfolio and benchmark observations are aligned by date before comparison.
-- **Edge Cases**: Insufficient data, zero variance, and numerical edge cases are handled explicitly; financial results are never silently fabricated.
 
 ---
 
 ## Synthetic Data Disclosure
 
-The included dataset (`data/demo_prices.csv`) is **100% synthetic**, generated deterministically with a fixed random seed (`seed=42`) using correlated geometric random walks and a simulated multi-week market downturn.
+The included dataset (`data/demo_prices.csv`) is **100% synthetic**, generated deterministically
+with a fixed random seed (`seed=42`) using correlated geometric random walks and a simulated
+market downturn.
 
-- All asset identifiers (`ALPHA_EQ`, `BETA_VAL`, `GAMMA_BND`, `DELTA_GLD`, `EPSILON_RE`) and the benchmark (`SYNTH_NIFTY50`) are **fictional**.
-- They do **not** represent actual Nifty 50 index levels, real equities, or historical market performance.
+- All asset identifiers (`ALPHA_EQ`, `BETA_VAL`, `GAMMA_BND`, `DELTA_GLD`, `EPSILON_RE`) and the
+  benchmark (`SYNTH_NIFTY50`) are **fictional**.
+- They do **not** represent actual Nifty 50 index levels, real equities, or historical market
+  performance.
+- Synthetic data is always identified as such in the application.
 
 ---
 
 ## Limitations & Educational Disclaimer
 
-PortfolioIQ is intended strictly for **educational and informational purposes**. It does not constitute financial advice, investment advice, or personalised investment recommendations. Past performance—real or synthetic—is not indicative of future results.
+PortfolioIQ is intended strictly for **educational and informational purposes**. It does not
+constitute financial advice, investment advice, or personalised investment recommendations. Past
+performance—real or synthetic—is not indicative of future results.
