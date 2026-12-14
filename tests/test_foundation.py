@@ -110,6 +110,7 @@ def test_streamlit_phase03_dashboard_sections() -> None:
         "Overview",
         "Performance",
         "Risk & Diversification",
+        "Portfolio Optimisation",
         "Asset Analysis",
     ]
     metric_labels = [metric.label for metric in at.metric]
@@ -163,3 +164,81 @@ def test_streamlit_custom_allocation_without_apply_shows_prompt() -> None:
     metric_labels = [metric.label for metric in at.metric]
     assert "Allocation total" in metric_labels
     assert "Total Return" not in metric_labels
+
+
+def _demo_signature() -> str:
+    import app as app_module
+    from portfolioiq.data import load_demo_dataset
+
+    return app_module._dataset_signature(load_demo_dataset())
+
+
+def test_streamlit_optimisation_requires_explicit_run() -> None:
+    """The optimisation tab never computes results before an explicit click."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any(
+        "No optimisation runs automatically" in info.value for info in at.info
+    )
+    assert "Apply optimised allocation" not in [button.label for button in at.button]
+
+
+def test_streamlit_optimisation_run_displays_results_and_invalidates_on_change() -> None:
+    """A run renders comparison actions; changing a constraint flags results stale."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.button(key=f"run_optimisation_{signature}").click()
+    at.run(timeout=60)
+
+    assert not at.exception
+    assert "Apply optimised allocation" in [button.label for button in at.button]
+    assert "Reset to equal weights" in [button.label for button in at.button]
+    assert any("in-sample" in caption.value for caption in at.caption)
+
+    at.number_input(key=f"optimisation_max_weight_{signature}").set_value(50.0)
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any(
+        "inputs have changed" in info.value for info in at.info
+    )
+    assert "Apply optimised allocation" not in [button.label for button in at.button]
+
+
+def test_streamlit_applies_optimised_weights_only_on_click() -> None:
+    """Applying optimised weights switches to custom mode and drives analytics."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.button(key=f"run_optimisation_{signature}").click()
+    at.run(timeout=60)
+    at.button(key=f"apply_optimised_{signature}").click()
+    at.run(timeout=60)
+
+    assert not at.exception
+    allocation_mode = next(radio for radio in at.radio if radio.label == "Allocation mode")
+    assert allocation_mode.value == "Custom weights"
+    metric_pairs = {metric.label: metric.value for metric in at.metric}
+    assert metric_pairs["Allocation total"] == "100.00%"
+    assert metric_pairs["Remaining unallocated"] == "0.00%"
+    assert "Total Return" in metric_pairs
+
+
+def test_streamlit_optimisation_reset_returns_to_equal_mode() -> None:
+    """The reset control explicitly returns the allocation mode to equal weight."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.button(key=f"run_optimisation_{signature}").click()
+    at.run(timeout=60)
+    at.button(key=f"reset_optimised_{signature}").click()
+    at.run(timeout=60)
+
+    assert not at.exception
+    allocation_mode = next(radio for radio in at.radio if radio.label == "Allocation mode")
+    assert allocation_mode.value == "Equal weight"
+    metric_pairs = {metric.label: metric.value for metric in at.metric}
+    assert "Total Return" in metric_pairs

@@ -8,6 +8,8 @@ consistent typography, restrained colours, and explicit handling of undefined
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -392,4 +394,211 @@ def correlation_heatmap_figure(
     figure = _base_layout(figure, title=title, height=430, hovermode="closest")
     figure.update_xaxes(side="bottom", showgrid=False)
     figure.update_yaxes(autorange="reversed", showgrid=False)
+    return figure
+
+
+def efficient_frontier_figure(
+    frontier: pd.DataFrame,
+    *,
+    random_portfolios: pd.DataFrame | None = None,
+    highlights: Mapping[str, tuple[float, float]] | None = None,
+    title: str = "Efficient Frontier",
+) -> go.Figure:
+    """Build an efficient-frontier chart with optional cloud and highlighted points.
+
+    ``frontier`` must contain finite ``expected_return`` and ``volatility`` columns in
+    decimal annual units. Random portfolios with non-finite statistics are omitted,
+    never plotted as zero.
+    """
+    required = {"expected_return", "volatility"}
+    if not isinstance(frontier, pd.DataFrame) or not required.issubset(frontier.columns):
+        raise ValueError("frontier must include 'expected_return' and 'volatility'.")
+    if len(frontier) == 0:
+        raise ValueError("frontier must contain at least one point.")
+    returns = pd.to_numeric(frontier["expected_return"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    volatility = pd.to_numeric(frontier["volatility"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    if not np.isfinite(returns).all() or not np.isfinite(volatility).all():
+        raise ValueError("frontier points must have finite risk and return values.")
+
+    figure = go.Figure()
+    if random_portfolios is not None:
+        if not required.issubset(random_portfolios.columns):
+            raise ValueError(
+                "random_portfolios must include 'expected_return' and 'volatility'."
+            )
+        cloud_returns = pd.to_numeric(
+            random_portfolios["expected_return"], errors="coerce"
+        ).to_numpy(dtype=float)
+        cloud_volatility = pd.to_numeric(
+            random_portfolios["volatility"], errors="coerce"
+        ).to_numpy(dtype=float)
+        valid = np.isfinite(cloud_returns) & np.isfinite(cloud_volatility)
+        if valid.any():
+            figure.add_trace(
+                go.Scatter(
+                    x=cloud_volatility[valid] * 100.0,
+                    y=cloud_returns[valid] * 100.0,
+                    mode="markers",
+                    name="Random portfolios",
+                    marker={"color": MUTED, "size": 4, "opacity": 0.35},
+                    hovertemplate=(
+                        "Volatility: %{x:.2f}%<br>"
+                        "Expected return: %{y:.2f}%<extra></extra>"
+                    ),
+                )
+            )
+
+    figure.add_trace(
+        go.Scatter(
+            x=volatility * 100.0,
+            y=returns * 100.0,
+            mode="lines+markers",
+            name="Efficient frontier",
+            line={"color": PRIMARY, "width": 2},
+            marker={"color": PRIMARY, "size": 5},
+            hovertemplate=(
+                "Volatility: %{x:.2f}%<br>"
+                "Expected return: %{y:.2f}%<extra></extra>"
+            ),
+        )
+    )
+
+    symbols = ("diamond", "circle", "square", "triangle-up")
+    if highlights:
+        for position, (label, point) in enumerate(highlights.items()):
+            if len(point) != 2:
+                raise ValueError("each highlighted point must be (volatility, return).")
+            point_volatility, point_return = float(point[0]), float(point[1])
+            if not np.isfinite(point_volatility) or not np.isfinite(point_return):
+                raise ValueError("highlighted points must have finite risk and return.")
+            colour = PALETTE[(position + 1) % len(PALETTE)]
+            figure.add_trace(
+                go.Scatter(
+                    x=[point_volatility * 100.0],
+                    y=[point_return * 100.0],
+                    mode="markers",
+                    name=str(label),
+                    marker={
+                        "color": colour,
+                        "size": 11,
+                        "symbol": symbols[position % len(symbols)],
+                        "line": {"color": "white", "width": 1},
+                    },
+                    hovertemplate=(
+                        f"{label}<br>Volatility: %{{x:.2f}}%<br>"
+                        "Expected return: %{y:.2f}%<extra></extra>"
+                    ),
+                )
+            )
+
+    figure = _base_layout(
+        figure,
+        title=title,
+        height=430,
+        showlegend=True,
+        hovermode="closest",
+        x_title="Annualised volatility (%)",
+        y_title="Annualised expected return (%)",
+    )
+    figure.update_xaxes(ticksuffix="%")
+    figure.update_yaxes(ticksuffix="%")
+    return figure
+
+
+def allocation_comparison_figure(
+    allocations: pd.DataFrame,
+    *,
+    title: str = "Current vs Optimised Allocation",
+) -> go.Figure:
+    """Build grouped bars comparing one or more allocation columns."""
+    if not isinstance(allocations, pd.DataFrame) or allocations.shape[1] == 0:
+        raise ValueError("allocations must be a non-empty DataFrame.")
+    if len(allocations) == 0:
+        raise ValueError("allocations must contain at least one asset.")
+    numeric = allocations.apply(pd.to_numeric, errors="coerce").astype("float64")
+    values = numeric.to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("allocations must contain finite weights only.")
+    labels = [str(label) for label in numeric.index]
+    figure = go.Figure()
+    for position, column in enumerate(numeric.columns):
+        figure.add_trace(
+            go.Bar(
+                name=str(column),
+                x=labels,
+                y=numeric[column].to_numpy(dtype=float) * 100.0,
+                marker={"color": PALETTE[position % len(PALETTE)]},
+                hovertemplate=(
+                    f"{column}<br>%{{x}}<br>Weight: %{{y:.2f}}%<extra></extra>"
+                ),
+            )
+        )
+    figure.update_layout(barmode="group")
+    figure = _base_layout(
+        figure,
+        title=title,
+        showlegend=True,
+        hovermode="closest",
+        y_title="Portfolio weight (%)",
+    )
+    figure.update_yaxes(ticksuffix="%")
+    return figure
+
+
+def risk_contribution_comparison_figure(
+    current: pd.DataFrame,
+    optimised: pd.DataFrame,
+    *,
+    title: str = "Current vs Optimised Risk Contribution",
+) -> go.Figure:
+    """Build grouped bars comparing percentage risk contribution across allocations."""
+    for contributions in (current, optimised):
+        if "percent_risk_contribution" not in contributions.columns:
+            raise ValueError("contributions must include 'percent_risk_contribution'.")
+    labels = [str(label) for label in current.index]
+    current_values = pd.to_numeric(
+        current["percent_risk_contribution"], errors="coerce"
+    ).to_numpy(dtype=float)
+    optimised_values = (
+        pd.to_numeric(optimised["percent_risk_contribution"], errors="coerce")
+        .reindex(current.index)
+        .to_numpy(dtype=float)
+    )
+    figure = go.Figure()
+    for position, (name, values) in enumerate(
+        (("Current", current_values), ("Optimised", optimised_values))
+    ):
+        customdata = ["N/A" if np.isnan(value) else f"{value * 100.0:.2f}%" for value in values]
+        colours = [
+            "rgba(0, 0, 0, 0)"
+            if np.isnan(value)
+            else PALETTE[position % len(PALETTE)]
+            for value in values
+        ]
+        figure.add_trace(
+            go.Bar(
+                name=name,
+                x=labels,
+                y=values * 100.0,
+                marker={"color": colours},
+                customdata=customdata,
+                hovertemplate=(
+                    f"{name}<br>%{{x}}<br>"
+                    "Risk contribution: %{customdata}<extra></extra>"
+                ),
+            )
+        )
+    figure.update_layout(barmode="group")
+    figure = _base_layout(
+        figure,
+        title=title,
+        showlegend=True,
+        hovermode="closest",
+        y_title="Risk contribution (%)",
+    )
+    figure.update_yaxes(ticksuffix="%")
     return figure

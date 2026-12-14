@@ -1,6 +1,6 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 03** | Phase 03: Portfolio Construction & Risk Analytics Dashboard
+**Project 52 — Week 04** | Phase 04: Constrained Portfolio Optimisation & Efficient Frontier
 
 PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
 Python and Streamlit to help users understand portfolio performance, investment risk,
@@ -20,7 +20,7 @@ and verifiable.
 
 ## Current Status vs. Planned Functionality
 
-### Implemented (Phases 01–03)
+### Implemented (Phases 01–04)
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
 - Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
@@ -39,21 +39,29 @@ and verifiable.
   - Annualised covariance, correlation, marginal/component/percentage risk contributions,
     diversification ratio, Herfindahl-Hirschman index (HHI), and effective number of holdings.
   - Label-based weight alignment; invalid allocations are rejected, never silently normalised.
-- Streamlit dashboard with four tabs (`Overview`, `Performance`, `Risk & Diversification`,
-  `Asset Analysis`), sidebar data-source/risk-free/portfolio controls, editable custom allocation
-  table with apply/reset and total/remaining feedback, simulated INR investment value, and
+- Constrained Markowitz mean-variance optimisation in `portfolioiq/optimization.py`:
+  - Minimum-variance, maximum-return, maximum-Sharpe, and target-return portfolios.
+  - Long-only, fully invested, sum-to-one weights with a configurable per-asset cap.
+  - SciPy SLSQP with analytical gradients, deterministic multi-start for maximum Sharpe, and
+    explicit rejection of failed or infeasible solutions.
+  - Target-return efficient frontier with failed points excluded and incomplete frontiers disclosed.
+  - Reproducible feasible random portfolios for frontier context (fixed seed `42`).
+  - Current-versus-optimised model statistics, allocation, and risk-contribution comparisons.
+- Streamlit dashboard with five tabs (`Overview`, `Performance`, `Risk & Diversification`,
+  `Portfolio Optimisation`, `Asset Analysis`), sidebar data-source/risk-free/portfolio controls,
+  editable custom allocation table with apply/reset and total/remaining feedback, an explicit
+  optimisation-run workflow, apply/reset allocation actions, simulated INR investment value, and
   interactive Plotly charts.
 - Streamlit application shell with demo mode, uploaded-CSV mode, validation feedback, dataset
   overview, configurable risk-free rate, and a per-asset metrics table.
-- Foundation, ingestion, metrics, portfolio, chart, and Streamlit `AppTest` test suites.
+- Foundation, ingestion, metrics, portfolio, optimisation, chart, and Streamlit `AppTest` suites.
 - Ruff linting, pytest with coverage, and GitHub Actions CI.
 
-### Planned for Phase 04+ (Not Yet Implemented)
-1. Constrained portfolio optimisation (long-only, sum-to-one) and efficient frontier.
-2. Benchmark comparison (alpha, beta, tracking error, information ratio).
-3. Historical and hypothetical market stress testing.
-4. Downloadable reports and full report exports.
-5. Public deployment hardening and additional production concerns.
+### Planned for Phase 05+ (Not Yet Implemented)
+1. Benchmark comparison (alpha, beta, tracking error, information ratio).
+2. Historical and hypothetical market stress testing.
+3. Downloadable reports and full report exports.
+4. Public deployment hardening and additional production concerns.
 
 ---
 
@@ -211,8 +219,10 @@ All chart builders live in `portfolioiq/charts.py`, are independent of Streamlit
 - Portfolio wealth index and simulated investment value.
 - Normalised asset performance (base 100).
 - Portfolio drawdown and daily return distribution.
-- Allocation donut chart.
-- Percentage risk contribution and weight-versus-risk comparison bars.
+- Allocation donut chart and current-versus-optimised allocation bars.
+- Percentage risk contribution, weight-versus-risk, and current-versus-optimised risk bars.
+- Efficient frontier with the feasible random-portfolio cloud, current portfolio, optimised
+  portfolio, and minimum-variance point highlighted.
 - Pearson correlation heatmap with a **fixed `-1` to `+1` scale** centred at zero. Undefined
   correlations are left blank and labelled `N/A`, never replaced with zero.
 
@@ -222,6 +232,81 @@ All chart builders live in `portfolioiq/charts.py`, are independent of Streamlit
 - The custom allocation editor is an educational what-if tool, not an optimiser.
 - Implied currency labels are presentational; uploaded prices are not converted.
 - The synthetic demo and any uploaded data are historical simulations, not forecasts.
+
+---
+
+## Portfolio Optimisation & Efficient Frontier
+
+Optimisation lives in `portfolioiq/optimization.py` and is independent of Streamlit. It reuses the
+same historical return and covariance conventions as the portfolio and risk modules.
+
+### Estimator conventions
+- **Expected returns:** `μ = mean(daily asset returns) * 252` (historical arithmetic estimate).
+- **Covariance:** annualised sample covariance (`ddof=1`) of aligned daily asset returns.
+- **Portfolio return:** `R_p = wᵀμ`.
+- **Portfolio variance:** `σ²_p = wᵀΣw`.
+- **Sharpe hurdle:** the geometrically equivalent daily risk-free rate multiplied by `252`, matching
+  the historical Sharpe convention used elsewhere.
+- Covariance matrices are validated for symmetry and positive semidefiniteness within a documented
+  tolerance. They are never regularised or inverted.
+
+### Constraints and solver
+- Weights are long-only, finite, fully invested, and sum to `1.0` within a numerical tolerance.
+- No leverage or short selling is permitted.
+- A configurable per-asset cap `max_weight ∈ (0, 1]` is enforced. The problem is rejected as
+  infeasible when `N * max_weight < 1`.
+- SciPy **SLSQP** is used with analytical gradients. Solver failures raise explicit errors and are
+  never returned as valid results.
+- Maximum-Sharpe optimisation uses deterministic multi-start local optimisation. Global optimality
+  is **not** guaranteed and results are labelled accordingly.
+- Tiny numerical weight repairs are limited to a documented solver tolerance and disclosed in the
+  result warnings. Material constraint violations are rejected.
+
+### Strategies
+| Strategy | Objective |
+| --- | --- |
+| Minimum variance | Minimise `wᵀΣw` subject to allocation constraints |
+| Maximum return | Maximise `wᵀμ` subject to allocation constraints |
+| Maximum Sharpe | Maximise `(wᵀμ - hurdle) / sqrt(wᵀΣw)` with deterministic multi-start |
+| Target return | Minimise `wᵀΣw` subject to `wᵀμ = target` and allocation constraints |
+
+### Efficient frontier
+- Frontier points run from the minimum-variance expected return to the maximum feasible expected
+  return, using minimum-variance target-return solves.
+- Approximately 40 points are requested by default (configurable up to 500).
+- Failed or duplicate points are excluded, never replaced or smoothed, and the result is explicitly
+  marked incomplete when any requested point is missing.
+- Reproducible feasible random portfolios (`seed=42`, 1,000 by default) provide visual context.
+
+### Measured runtime benchmark
+Measured locally on Windows with Python 3.12.4, NumPy 2.5.5, and SciPy 1.18.1, using synthetic
+500-observation return panels. These are observed values, not guarantees, and exclude Streamlit UI
+rendering.
+
+| Assets | Min variance | Max Sharpe | 40-point frontier | 1,000 random portfolios | Total |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 0.005 s | 0.027 s | 0.240 s | 0.257 s | 0.529 s |
+| 20 | 0.014 s | 0.041 s | 0.412 s | 0.271 s | 0.739 s |
+| 50 | 0.042 s | 0.164 s | 1.194 s | 0.276 s | 1.677 s |
+
+### Dashboard workflow
+- Optimisation runs **only** when the user clicks **Run Optimisation**; page reruns never trigger a
+  solve automatically.
+- Results are invalidated when the dataset, selected assets, risk-free rate, cap, strategy, or
+  target changes. Stale results are hidden until the problem is re-run.
+- Optimised weights are applied only through an explicit **Apply optimised allocation** action,
+  which switches the dashboard to custom weights. **Reset to equal weights** restores equal
+  weighting.
+- The optimiser is an educational in-sample model tool. Its output is not a forecast, trading
+  signal, or personalised investment recommendation.
+
+### Assumptions and limitations
+- Expected returns and covariances are in-sample historical estimates and are sensitive to the
+  chosen period.
+- Mean-variance optimisation assumes a single-period quadratic utility framework and can produce
+  concentrated allocations when inputs are noisy or highly correlated.
+- Transaction costs, taxes, rebalancing frictions, and estimation-error corrections are not modelled.
+- No benchmark comparison, stress testing, or report export is included in this phase.
 
 ---
 
@@ -235,7 +320,7 @@ PortfolioIQ/
 │   ├── data.py                # CSV ingestion, validation, demo data generation
 │   ├── metrics.py             # Returns, risk, drawdown, covariance, summary
 │   ├── portfolio.py           # Weights, portfolio returns/wealth, risk analytics
-│   ├── optimization.py        # Planned: constrained optimisation & frontier
+│   ├── optimization.py        # Constrained optimisation, frontier, random portfolios
 │   ├── benchmark.py           # Planned: benchmark alignment & comparison
 │   ├── stress.py              # Planned: stress testing
 │   ├── charts.py              # Plotly figure builders
@@ -248,6 +333,7 @@ PortfolioIQ/
 │   ├── test_data.py           # CSV ingestion and validation tests
 │   ├── test_metrics.py        # Financial metric tests
 │   ├── test_portfolio.py      # Allocation, portfolio performance, and risk tests
+│   ├── test_optimization.py   # Optimisation, constraints, and frontier tests
 │   └── test_charts.py         # Plotly chart builder tests
 ├── .streamlit/
 │   └── config.toml
@@ -319,6 +405,7 @@ PortfolioIQ is intended strictly for **educational and informational purposes**.
 constitute financial advice, investment advice, or personalised investment recommendations. Past
 performance—real or synthetic—is not indicative of future results.
 
-Portfolio optimisation, efficient-frontier construction, benchmark comparison, stress testing, and
-downloadable report exports are **not implemented** in Phase 03 and remain planned for later
-phases. The application is a historical simulation tool, not a trading or advisory system.
+Portfolio optimisation is an in-sample educational modelling tool, not a forecast or advisory
+system. Benchmark comparison, stress testing, and downloadable report exports are **not implemented**
+in Phase 04 and remain planned for later phases. Past performance—real or synthetic—is not
+indicative of future results, and optimised weights are not investment recommendations.

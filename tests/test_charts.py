@@ -241,3 +241,135 @@ def test_chart_builders_do_not_mutate_inputs() -> None:
     pd.testing.assert_series_equal(wealth, wealth_snapshot)
     pd.testing.assert_frame_equal(contributions, contributions_snapshot)
     pd.testing.assert_frame_equal(correlation, correlation_snapshot)
+
+
+def test_efficient_frontier_figure_plots_curve_cloud_and_highlights() -> None:
+    frontier = pd.DataFrame(
+        {
+            "expected_return": [0.08, 0.10, 0.12],
+            "volatility": [0.10, 0.13, 0.18],
+            "target_return": [0.08, 0.10, 0.12],
+            "sharpe_ratio": [0.6, 0.7, 0.5],
+        }
+    )
+    cloud = pd.DataFrame(
+        {
+            "expected_return": [0.09, np.nan, 0.11],
+            "volatility": [0.12, 0.14, np.inf],
+            "sharpe_ratio": [0.5, np.nan, np.nan],
+        }
+    )
+
+    figure = charts.efficient_frontier_figure(
+        frontier,
+        random_portfolios=cloud,
+        highlights={"Current": (0.11, 0.07), "Optimised": (0.12, 0.09)},
+    )
+
+    assert len(figure.data) == 4
+    assert figure.data[0].name == "Random portfolios"
+    assert np.allclose(figure.data[0].x, [12.0])
+    assert np.allclose(figure.data[0].y, [9.0])
+    assert figure.data[1].name == "Efficient frontier"
+    assert np.allclose(figure.data[1].x, [10.0, 13.0, 18.0])
+    assert np.allclose(figure.data[1].y, [8.0, 10.0, 12.0])
+    assert figure.data[2].name == "Current"
+    assert figure.data[3].name == "Optimised"
+    assert figure.layout.xaxis.ticksuffix == "%"
+
+
+def test_efficient_frontier_figure_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="frontier"):
+        charts.efficient_frontier_figure(pd.DataFrame({"expected_return": [0.1]}))
+    with pytest.raises(ValueError, match="at least one point"):
+        charts.efficient_frontier_figure(
+            pd.DataFrame({"expected_return": [], "volatility": []})
+        )
+    with pytest.raises(ValueError, match="finite"):
+        charts.efficient_frontier_figure(
+            pd.DataFrame({"expected_return": [np.nan], "volatility": [0.1]})
+        )
+    with pytest.raises(ValueError, match="random_portfolios"):
+        charts.efficient_frontier_figure(
+            pd.DataFrame({"expected_return": [0.1], "volatility": [0.1]}),
+            random_portfolios=pd.DataFrame({"expected_return": [0.1]}),
+        )
+    with pytest.raises(ValueError, match="finite"):
+        charts.efficient_frontier_figure(
+            pd.DataFrame({"expected_return": [0.1], "volatility": [0.1]}),
+            highlights={"Bad": (np.nan, 0.1)},
+        )
+    with pytest.raises(ValueError, match="each highlighted point"):
+        charts.efficient_frontier_figure(
+            pd.DataFrame({"expected_return": [0.1], "volatility": [0.1]}),
+            highlights={"Bad": (0.1,)},
+        )
+
+
+def test_allocation_comparison_figure_uses_grouped_percent_bars() -> None:
+    allocations = pd.DataFrame(
+        {"Current": [0.5, 0.3, 0.2], "Optimised": [0.2, 0.5, 0.3]},
+        index=["AAA", "BBB", "CCC"],
+    )
+
+    figure = charts.allocation_comparison_figure(allocations)
+
+    assert len(figure.data) == 2
+    assert figure.data[0].name == "Current"
+    assert figure.data[1].name == "Optimised"
+    assert np.allclose(figure.data[0].y, [50.0, 30.0, 20.0])
+    assert np.allclose(figure.data[1].y, [20.0, 50.0, 30.0])
+    assert figure.layout.barmode == "group"
+    assert figure.layout.yaxis.ticksuffix == "%"
+
+
+def test_allocation_comparison_figure_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        charts.allocation_comparison_figure(pd.DataFrame())
+    with pytest.raises(ValueError, match="at least one asset"):
+        charts.allocation_comparison_figure(pd.DataFrame({"A": []}))
+    with pytest.raises(ValueError, match="finite"):
+        charts.allocation_comparison_figure(
+            pd.DataFrame({"Current": [0.5, np.nan]}, index=["AAA", "BBB"])
+        )
+
+
+def test_risk_contribution_comparison_figure_preserves_missing_values() -> None:
+    current = _contributions()
+    optimised = _contributions().copy()
+    optimised.loc["CCC", "percent_risk_contribution"] = np.nan
+
+    figure = charts.risk_contribution_comparison_figure(current, optimised)
+
+    assert len(figure.data) == 2
+    assert figure.data[0].name == "Current"
+    assert np.allclose(figure.data[0].y, [50.0, 60.0, -10.0])
+    assert np.isnan(figure.data[1].y[2])
+    assert figure.data[1].customdata[2] == "N/A"
+    assert figure.data[1].marker.color[2] == "rgba(0, 0, 0, 0)"
+    assert figure.layout.barmode == "group"
+
+
+def test_risk_contribution_comparison_requires_column() -> None:
+    with pytest.raises(ValueError, match="percent_risk_contribution"):
+        charts.risk_contribution_comparison_figure(
+            pd.DataFrame({"weight": [1.0]}),
+            _contributions(),
+        )
+
+
+def test_phase04_chart_builders_do_not_mutate_inputs() -> None:
+    frontier = pd.DataFrame({"expected_return": [0.1, 0.2], "volatility": [0.1, 0.2]})
+    frontier_snapshot = frontier.copy()
+    allocations = pd.DataFrame({"Current": [0.5, 0.5]}, index=["AAA", "BBB"])
+    allocations_snapshot = allocations.copy()
+    current = _contributions()
+    current_snapshot = current.copy()
+
+    charts.efficient_frontier_figure(frontier)
+    charts.allocation_comparison_figure(allocations)
+    charts.risk_contribution_comparison_figure(current, current)
+
+    pd.testing.assert_frame_equal(frontier, frontier_snapshot)
+    pd.testing.assert_frame_equal(allocations, allocations_snapshot)
+    pd.testing.assert_frame_equal(current, current_snapshot)

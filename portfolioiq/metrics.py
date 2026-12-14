@@ -265,16 +265,33 @@ def annualised_sharpe(
     """
     if periods_per_year <= 0:
         raise InvalidInputError("periods_per_year must be a positive integer.")
-    rate = _validate_risk_free_rate(risk_free_rate_annual)
+    daily_risk_free = periodic_risk_free_rate(
+        risk_free_rate_annual, periods_per_year=periods_per_year
+    )
     series = _as_return_series(returns, min_observations=2)
 
-    daily_risk_free = (1.0 + rate) ** (1.0 / periods_per_year) - 1.0
     excess = series - daily_risk_free
     std = float(excess.std(ddof=1))
     if not math.isfinite(std) or std == 0.0:
         return float("nan")
     mean = float(excess.mean())
     return mean / std * math.sqrt(periods_per_year)
+
+
+def periodic_risk_free_rate(
+    risk_free_rate_annual: float,
+    *,
+    periods_per_year: int = TRADING_PERIODS_PER_YEAR,
+) -> float:
+    """Return the geometrically equivalent per-period risk-free rate.
+
+    The conversion is ``(1 + annual_rate) ** (1 / periods_per_year) - 1``.
+    Annual rates less than or equal to ``-100%`` are rejected.
+    """
+    if periods_per_year <= 0:
+        raise InvalidInputError("periods_per_year must be a positive integer.")
+    rate = _validate_risk_free_rate(risk_free_rate_annual)
+    return (1.0 + rate) ** (1.0 / periods_per_year) - 1.0
 
 
 def drawdown_series(wealth: pd.Series | Sequence[float]) -> pd.Series:

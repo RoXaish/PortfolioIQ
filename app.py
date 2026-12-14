@@ -1,4 +1,4 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 03 dashboard)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 04 dashboard)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,16 @@ import pandas as pd
 import streamlit as st
 
 from portfolioiq.charts import (
+    allocation_comparison_figure,
     allocation_donut_figure,
     correlation_heatmap_figure,
     drawdown_figure,
+    efficient_frontier_figure,
     investment_value_figure,
     normalised_assets_figure,
     portfolio_wealth_figure,
     return_distribution_figure,
+    risk_contribution_comparison_figure,
     risk_contribution_figure,
     weight_vs_risk_figure,
 )
@@ -32,6 +35,18 @@ from portfolioiq.metrics import (
     MetricError,
     drawdown_series,
     metrics_summary,
+)
+from portfolioiq.optimization import (
+    DEFAULT_FRONTIER_POINTS,
+    DEFAULT_RANDOM_PORTFOLIOS,
+    OptimizationError,
+    compare_portfolio_allocations,
+    efficient_frontier,
+    estimate_moments,
+    generate_random_portfolios,
+    maximum_sharpe_portfolio,
+    minimum_variance_portfolio,
+    target_return_portfolio,
 )
 from portfolioiq.portfolio import (
     PortfolioAnalysis,
@@ -60,6 +75,12 @@ COLUMN_LABELS = {
     "start_date": "Start Date",
     "end_date": "End Date",
 }
+
+OPTIMISATION_STRATEGIES = (
+    "Minimum variance",
+    "Maximum Sharpe",
+    "Target return",
+)
 
 
 def _format_metrics(summary: pd.DataFrame) -> pd.DataFrame:
@@ -314,6 +335,37 @@ def _render_custom_allocation(
 
     st.caption("Portfolio analytics use the last applied allocation.")
     return validate_weights(applied, selected_assets)
+
+
+def _apply_pending_allocation(
+    dataset_signature: str, selected_assets: list[str]
+) -> None:
+    """Apply a requested allocation before allocation widgets are instantiated."""
+    pending_key = f"pending_allocation_{dataset_signature}"
+    pending = st.session_state.pop(pending_key, None)
+    if pending is None:
+        return
+    mode, weights = pending
+    if weights is not None and selected_assets:
+        selection_key = _hash_key(dataset_signature, *selected_assets)
+        try:
+            validated = validate_weights(weights, selected_assets)
+        except WeightValidationError:
+            return
+        state_key = f"applied_weights_{selection_key}"
+        version_key = f"applied_weights_version_{selection_key}"
+        version = int(st.session_state.get(version_key, 0))
+        st.session_state[state_key] = validated.to_dict()
+        st.session_state[version_key] = version + 1
+    st.session_state[f"allocation_mode_{dataset_signature}"] = mode
+
+
+def _request_pending_allocation(
+    dataset_signature: str, mode: str, weights: dict[str, float] | None = None
+) -> None:
+    """Queue an explicit allocation change and rerun before widgets are built."""
+    st.session_state[f"pending_allocation_{dataset_signature}"] = (mode, weights)
+    st.rerun()
 
 
 def _render_overview(
@@ -599,9 +651,10 @@ def main() -> None:
             )
 
     st.info(
-        "Phase 03 scope: portfolio construction, historical performance, diversification "
-        "and risk analytics. Optimisation, efficient frontiers, benchmark comparison, "
-        "stress testing and report exports remain planned for later phases."
+        "Phase 04 scope: constrained mean-variance optimisation and an interactive "
+        "efficient frontier, alongside the Phase 03 portfolio and risk analytics. "
+        "Benchmark comparison, stress testing, and report exports remain planned for "
+        "later phases."
     )
 
     if data_source == "Synthetic Demo Mode":
@@ -636,6 +689,7 @@ def main() -> None:
             default=dataset.asset_names,
             key=f"selected_assets_{dataset_signature}",
         )
+        _apply_pending_allocation(dataset_signature, selected_assets)
         allocation_mode = st.radio(
             "Allocation mode",
             options=("Equal weight", "Custom weights"),
@@ -685,8 +739,14 @@ def main() -> None:
         st.error(f"Could not calculate portfolio analytics: {exc}")
         return
 
-    overview_tab, performance_tab, risk_tab, asset_tab = st.tabs(
-        ["Overview", "Performance", "Risk & Diversification", "Asset Analysis"]
+    overview_tab, performance_tab, risk_tab, optimisation_tab, asset_tab = st.tabs(
+        [
+            "Overview",
+            "Performance",
+            "Risk & Diversification",
+            "Portfolio Optimisation",
+            "Asset Analysis",
+        ]
     )
     with overview_tab:
         _render_overview(
@@ -699,8 +759,328 @@ def main() -> None:
         _render_performance(analysis, portfolio_prices, initial_investment)
     with risk_tab:
         _render_risk(analysis)
+    with optimisation_tab:
+        _render_optimisation(
+            analysis,
+            portfolio_prices,
+            dataset_signature=dataset_signature,
+            selected_assets=selected_assets,
+            risk_free_rate_pct=risk_free_rate_pct,
+        )
     with asset_tab:
         _render_asset_analysis(dataset, risk_free_rate_pct=risk_free_rate_pct)
+
+
+def _optimisation_signature(
+    dataset_signature: str,
+    selected_assets: list[str],
+    *,
+    risk_free_rate_pct: float,
+    max_weight_pct: float,
+    strategy: str,
+    target_return_pct: float | None,
+) -> str:
+    """Identify one optimisation problem so stale results are never displayed."""
+    return _hash_key(
+        dataset_signature,
+        *selected_assets,
+        f"rf={risk_free_rate_pct:.6f}",
+        f"cap={max_weight_pct:.6f}",
+        f"strategy={strategy}",
+        f"target={'' if target_return_pct is None else f'{target_return_pct:.6f}'}",
+    )
+
+
+def _compute_optimisation(
+    analysis: PortfolioAnalysis,
+    portfolio_prices: pd.DataFrame,
+    *,
+    strategy: str,
+    target_return_annual: float | None,
+    max_weight: float,
+    risk_free_rate_annual: float,
+) -> dict[str, object]:
+    """Run the requested optimisation and supporting frontier context."""
+    expected_returns, covariance = estimate_moments(analysis.asset_returns)
+    frontier = efficient_frontier(
+        expected_returns,
+        covariance,
+        n_points=DEFAULT_FRONTIER_POINTS,
+        max_weight=max_weight,
+        risk_free_rate_annual=risk_free_rate_annual,
+    )
+    random_portfolios = generate_random_portfolios(
+        expected_returns,
+        covariance,
+        n_portfolios=DEFAULT_RANDOM_PORTFOLIOS,
+        max_weight=max_weight,
+        risk_free_rate_annual=risk_free_rate_annual,
+    )
+    if strategy == "Minimum variance":
+        result = minimum_variance_portfolio(
+            expected_returns,
+            covariance,
+            max_weight=max_weight,
+            risk_free_rate_annual=risk_free_rate_annual,
+        )
+    elif strategy == "Maximum Sharpe":
+        result = maximum_sharpe_portfolio(
+            expected_returns,
+            covariance,
+            max_weight=max_weight,
+            risk_free_rate_annual=risk_free_rate_annual,
+        )
+    else:
+        if target_return_annual is None:
+            raise OptimizationError("A target annual return is required.")
+        result = target_return_portfolio(
+            expected_returns,
+            covariance,
+            target_return_annual,
+            max_weight=max_weight,
+            risk_free_rate_annual=risk_free_rate_annual,
+        )
+    optimised_analysis = build_portfolio_analysis(
+        portfolio_prices,
+        result.weights,
+        risk_free_rate_annual=risk_free_rate_annual,
+    )
+    return {
+        "frontier": frontier,
+        "random_portfolios": random_portfolios,
+        "result": result,
+        "optimised_analysis": optimised_analysis,
+    }
+
+
+def _render_optimisation(
+    analysis: PortfolioAnalysis,
+    portfolio_prices: pd.DataFrame,
+    *,
+    dataset_signature: str,
+    selected_assets: list[str],
+    risk_free_rate_pct: float,
+) -> None:
+    """Render the Phase 04 optimisation workflow with explicit run and apply actions."""
+    st.markdown(
+        "**Constrained mean-variance optimisation** uses historical arithmetic expected "
+        "returns and the annualised sample covariance matrix. All weights are long-only, "
+        "fully invested, and capped by the maximum asset weight."
+    )
+    control_columns = st.columns(3)
+    strategy = control_columns[0].selectbox(
+        "Optimisation strategy",
+        options=OPTIMISATION_STRATEGIES,
+        key=f"optimisation_strategy_{dataset_signature}",
+    )
+    max_weight_pct = control_columns[1].number_input(
+        "Maximum asset weight (%)",
+        min_value=1.0,
+        max_value=100.0,
+        value=100.0,
+        step=5.0,
+        key=f"optimisation_max_weight_{dataset_signature}",
+        help=(
+            "Per-asset cap. The problem is infeasible when the number of selected "
+            "assets multiplied by this cap is below 100%."
+        ),
+    )
+    target_return_pct: float | None = None
+    if strategy == "Target return":
+        target_return_pct = control_columns[2].number_input(
+            "Target annual return (%)",
+            min_value=-100.0,
+            max_value=200.0,
+            value=10.0,
+            step=0.5,
+            key=f"optimisation_target_return_{dataset_signature}",
+            help="Historical arithmetic target; infeasible targets are reported, never clipped.",
+        )
+
+    signature = _optimisation_signature(
+        dataset_signature,
+        selected_assets,
+        risk_free_rate_pct=risk_free_rate_pct,
+        max_weight_pct=max_weight_pct,
+        strategy=strategy,
+        target_return_pct=target_return_pct,
+    )
+    store_key = f"optimisation_result_{dataset_signature}"
+    stored = st.session_state.get(store_key)
+    stale = stored is not None and stored.get("signature") != signature
+    if stale:
+        st.info(
+            "Optimisation inputs have changed. Click Run Optimisation to calculate "
+            "results for the current inputs."
+        )
+
+    if st.button(
+        "Run Optimisation",
+        type="primary",
+        key=f"run_optimisation_{dataset_signature}",
+    ):
+        try:
+            computed = _compute_optimisation(
+                analysis,
+                portfolio_prices,
+                strategy=strategy,
+                target_return_annual=(
+                    None if target_return_pct is None else target_return_pct / 100.0
+                ),
+                max_weight=max_weight_pct / 100.0,
+                risk_free_rate_annual=risk_free_rate_pct / 100.0,
+            )
+        except (OptimizationError, PortfolioError, MetricError) as exc:
+            st.session_state.pop(store_key, None)
+            st.error(f"Optimisation failed: {exc}")
+            return
+        computed["signature"] = signature
+        st.session_state[store_key] = computed
+        stored = computed
+        stale = False
+
+    if stored is None or stale:
+        if stored is None:
+            st.info(
+                "Configure the strategy and constraints, then click Run Optimisation. "
+                "No optimisation runs automatically."
+            )
+        return
+
+    frontier = stored["frontier"]
+    result = stored["result"]
+    optimised_analysis = stored["optimised_analysis"]
+    random_portfolios = stored["random_portfolios"]
+
+    for warning in frontier.warnings:
+        st.warning(warning)
+    for warning in result.warnings:
+        st.caption(warning)
+
+    performance = analysis.performance
+    highlights: dict[str, tuple[float, float]] = {}
+    current_return = float(performance["arithmetic_annualised_return"])
+    current_volatility = float(performance["annualised_volatility"])
+    if math.isfinite(current_return) and math.isfinite(current_volatility):
+        highlights["Current portfolio"] = (current_volatility, current_return)
+    highlights[f"Optimised ({strategy})"] = (
+        result.volatility,
+        result.expected_return,
+    )
+    minimum = frontier.minimum_variance
+    highlights["Minimum variance"] = (minimum.volatility, minimum.expected_return)
+
+    st.plotly_chart(
+        efficient_frontier_figure(
+            frontier.points,
+            random_portfolios=random_portfolios.metrics,
+            highlights=highlights,
+        ),
+        width="stretch",
+        key=f"optimisation_frontier_chart_{dataset_signature}",
+    )
+
+    comparison = compare_portfolio_allocations(
+        analysis.asset_returns,
+        {"Current": analysis.weights, "Optimised": result.weights},
+        risk_free_rate_annual=risk_free_rate_pct / 100.0,
+        max_weight=max_weight_pct / 100.0,
+    )
+    st.markdown("**Current vs Optimised Model Statistics**")
+    display = pd.DataFrame(index=comparison.index)
+    for column, label in (
+        ("expected_return", "Expected Return"),
+        ("volatility", "Volatility"),
+        ("sharpe_ratio", "Sharpe Ratio"),
+        ("cagr", "Historical CAGR"),
+        ("max_drawdown", "Maximum Drawdown"),
+        ("largest_weight", "Largest Weight"),
+    ):
+        if column in {"sharpe_ratio"}:
+            display[label] = [_format_ratio(value) for value in comparison[column]]
+        else:
+            display[label] = [_format_percent(value) for value in comparison[column]]
+    display["Effective Holdings"] = [
+        f"{value:.2f}" for value in comparison["effective_holdings"]
+    ]
+    display["Constraint Status"] = comparison["status"].astype(str)
+    st.dataframe(display, width="stretch")
+
+    allocation_table = pd.DataFrame(
+        {
+            "Asset": [str(asset) for asset in analysis.weights.index],
+            "Current Weight": [
+                f"{float(value) * 100.0:.4f}%" for value in analysis.weights.to_numpy()
+            ],
+            "Optimised Weight": [
+                f"{float(value) * 100.0:.4f}%" for value in result.weights.to_numpy()
+            ],
+            "Change": [
+                f"{(float(new) - float(old)) * 100.0:+.4f}%"
+                for old, new in zip(
+                    analysis.weights.to_numpy(), result.weights.to_numpy(), strict=False
+                )
+            ],
+        }
+    )
+    st.dataframe(allocation_table, hide_index=True, width="stretch")
+
+    st.plotly_chart(
+        allocation_comparison_figure(
+            pd.DataFrame(
+                {
+                    "Current": analysis.weights.to_numpy(dtype=float),
+                    "Optimised": result.weights.to_numpy(dtype=float),
+                },
+                index=analysis.weights.index,
+            )
+        ),
+        width="stretch",
+        key=f"optimisation_allocation_chart_{dataset_signature}",
+    )
+
+    if (
+        analysis.annualised_volatility > 0.0
+        and optimised_analysis.annualised_volatility > 0.0
+    ):
+        st.plotly_chart(
+            risk_contribution_comparison_figure(
+                analysis.risk_contributions,
+                optimised_analysis.risk_contributions,
+            ),
+            width="stretch",
+            key=f"optimisation_risk_chart_{dataset_signature}",
+        )
+    else:
+        st.caption(
+            "Risk-contribution comparison is unavailable because one portfolio has "
+            "zero volatility."
+        )
+
+    st.caption(
+        "Optimised weights are model outputs based on in-sample historical estimates. "
+        "They are not forecasts or personalised investment recommendations. Applying "
+        "is always an explicit action."
+    )
+    apply_col, reset_col = st.columns(2)
+    if apply_col.button(
+        "Apply optimised allocation",
+        key=f"apply_optimised_{dataset_signature}",
+    ):
+        _request_pending_allocation(
+            dataset_signature,
+            "Custom weights",
+            {str(asset): float(value) for asset, value in result.weights.items()},
+        )
+    if reset_col.button(
+        "Reset to equal weights",
+        key=f"reset_optimised_{dataset_signature}",
+    ):
+        _request_pending_allocation(
+            dataset_signature,
+            "Equal weight",
+            equal_weights(selected_assets).to_dict(),
+        )
 
 
 if __name__ == "__main__":
