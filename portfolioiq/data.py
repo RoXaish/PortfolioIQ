@@ -62,6 +62,12 @@ SYNTHETIC_SERIES_DESCRIPTIONS: dict[str, str] = {
 DEFAULT_DEMO_CSV_PATH = Path(__file__).resolve().parent.parent / "data" / "demo_prices.csv"
 
 DATE_COLUMN = "Date"
+BENCHMARK_TEMPLATE_FILENAME = "portfolioiq_benchmark_template.csv"
+BENCHMARK_LABEL_OPTIONS: tuple[str, ...] = (
+    "Nifty 50",
+    "Nifty 50 TRI",
+    "Custom Benchmark",
+)
 
 # Guard rails for uploaded/local CSV ingestion. These are intentionally generous for
 # daily price history but protect the application from pathological inputs.
@@ -528,6 +534,22 @@ def load_price_csv(
         source_name=name,
         is_synthetic=is_synthetic,
     )
+
+
+def benchmark_template_csv() -> str:
+    """Return an illustrative, clearly generic benchmark CSV template.
+
+    The values are placeholders only. They are not Nifty 50 data and must not be
+    presented as actual index history.
+    """
+    dates = pd.bdate_range("2024-01-01", periods=5)
+    frame = pd.DataFrame(
+        {
+            DATE_COLUMN: dates.strftime("%Y-%m-%d"),
+            "BENCHMARK": [100.0, 100.5, 100.2, 101.1, 101.4],
+        }
+    )
+    return frame.to_csv(index=False)
 
 
 def load_benchmark_csv(

@@ -1,6 +1,6 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 04** | Phase 04: Constrained Portfolio Optimisation & Efficient Frontier
+**Project 52 — Week 05** | Phase 05: Benchmark Comparison & Relative Performance Analytics
 
 PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
 Python and Streamlit to help users understand portfolio performance, investment risk,
@@ -20,7 +20,7 @@ and verifiable.
 
 ## Current Status vs. Planned Functionality
 
-### Implemented (Phases 01–04)
+### Implemented (Phases 01–05)
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
 - Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
@@ -47,21 +47,33 @@ and verifiable.
   - Target-return efficient frontier with failed points excluded and incomplete frontiers disclosed.
   - Reproducible feasible random portfolios for frontier context (fixed seed `42`).
   - Current-versus-optimised model statistics, allocation, and risk-contribution comparisons.
-- Streamlit dashboard with five tabs (`Overview`, `Performance`, `Risk & Diversification`,
-  `Portfolio Optimisation`, `Asset Analysis`), sidebar data-source/risk-free/portfolio controls,
-  editable custom allocation table with apply/reset and total/remaining feedback, an explicit
-  optimisation-run workflow, apply/reset allocation actions, simulated INR investment value, and
-  interactive Plotly charts.
+- Date-aligned benchmark comparison in `portfolioiq/benchmark.py`:
+  - Synthetic Nifty 50-style benchmark, in-file benchmark designation, and separate benchmark CSV
+    upload, with Nifty 50, Nifty 50 TRI, and custom naming plus an explicit no-benchmark mode.
+  - Alignment on common dates before returns are calculated, with excluded observation counts,
+    comparison period reporting, insufficient-overlap errors, irregular-frequency warnings, and no
+    forward-filling.
+  - Relative metrics: normalised wealth, cumulative and annualised active return, tracking error,
+    information ratio, beta, Jensen's alpha, R-squared, Pearson correlation, outperformance
+    frequency, CAGR difference, and standard benchmark performance statistics.
+  - No-look-ahead rolling beta, tracking error, information ratio, and correlation for 21, 63, 126,
+    and 252 observations, with undefined windows left as gaps.
+  - Downloadable illustrative benchmark CSV template; synthetic and uploaded-data disclosures.
+- Streamlit dashboard with six tabs (`Overview`, `Performance`, `Risk & Diversification`,
+  `Portfolio Optimisation`, `Asset Analysis`, `Benchmark Comparison`), sidebar
+  data-source/risk-free/portfolio/benchmark controls, editable custom allocation table with
+  apply/reset and total/remaining feedback, an explicit optimisation-run workflow, apply/reset
+  allocation actions, comparison KPIs, wealth/relative-wealth/drawdown/rolling charts, simulated INR
+  investment value, and interactive Plotly charts.
 - Streamlit application shell with demo mode, uploaded-CSV mode, validation feedback, dataset
   overview, configurable risk-free rate, and a per-asset metrics table.
 - Foundation, ingestion, metrics, portfolio, optimisation, chart, and Streamlit `AppTest` suites.
 - Ruff linting, pytest with coverage, and GitHub Actions CI.
 
-### Planned for Phase 05+ (Not Yet Implemented)
-1. Benchmark comparison (alpha, beta, tracking error, information ratio).
-2. Historical and hypothetical market stress testing.
-3. Downloadable reports and full report exports.
-4. Public deployment hardening and additional production concerns.
+### Planned for Phase 06+ (Not Yet Implemented)
+1. Historical and hypothetical market stress testing.
+2. Downloadable reports and full report exports.
+3. Public deployment hardening and additional production concerns.
 
 ---
 
@@ -306,7 +318,93 @@ rendering.
 - Mean-variance optimisation assumes a single-period quadratic utility framework and can produce
   concentrated allocations when inputs are noisy or highly correlated.
 - Transaction costs, taxes, rebalancing frictions, and estimation-error corrections are not modelled.
-- No benchmark comparison, stress testing, or report export is included in this phase.
+- Stress testing and report export are not included in this phase.
+
+---
+
+## Benchmark Comparison & Relative Performance Analytics
+
+Benchmark analytics live in `portfolioiq/benchmark.py` and are independent of Streamlit. They reuse
+the same simple-return, wealth, volatility, Sharpe, CAGR, and drawdown conventions as the metrics and
+portfolio modules.
+
+### Benchmark ingestion and naming
+- The deterministic synthetic demo includes a **fictional Nifty 50-style benchmark**
+  (`SYNTH_NIFTY50`). It is a simulation, not actual index history.
+- An uploaded asset CSV may designate one of its columns as the benchmark. That column is excluded
+  from the investable asset set.
+- A separate benchmark CSV may be uploaded instead. If it contains several price columns, the
+  benchmark column must be designated explicitly. A separate benchmark file takes precedence over an
+  in-file benchmark column.
+- The dashboard offers **Nifty 50**, **Nifty 50 TRI**, and **Custom Benchmark** labels. These are
+  labels only: they never make uploaded series actual index data.
+- **No-benchmark mode** disables comparison while leaving all portfolio analytics available.
+- The sidebar provides a downloadable illustrative benchmark CSV template containing generic
+  placeholder values, not real market data.
+- Synthetic and uploaded benchmarks carry explicit disclosures in the application.
+
+### Date alignment methodology
+- Portfolio and benchmark prices are intersected on **common dates before returns are calculated**.
+  Returns are then recalculated from those aligned prices, so both series cover identical intervals.
+- Missing dates are **never** forward-filled, interpolated, or treated as zero returns.
+- The comparison reports the retained common period and the number of excluded asset-only and
+  benchmark-only observations.
+- Fewer than **3 common price observations** raises an explicit insufficient-data error.
+- A median calendar gap above three days triggers a non-daily-frequency warning because annualising
+  with 252 periods may be approximate for such data.
+
+### Relative performance metrics
+| Metric | Formula / convention |
+| --- | --- |
+| Portfolio and benchmark returns | Simple returns from the date-aligned price series |
+| Active return | `r_active,t = r_portfolio,t - r_benchmark,t` |
+| Normalised wealth | Both series start at the same initial wealth on the first common date |
+| Relative wealth | `portfolio_wealth / benchmark_wealth - 1` |
+| Cumulative active return difference | `portfolio_total_return - benchmark_total_return` |
+| Annualised arithmetic active return | `mean(active_returns) * 252` |
+| Tracking error | `std(active_returns, ddof=1) * sqrt(252)` |
+| Information ratio | `mean(active_returns) / std(active_returns, ddof=1) * sqrt(252)` |
+| Beta | `cov(portfolio_returns, benchmark_returns, ddof=1) / var(benchmark_returns, ddof=1)` |
+| Jensen's alpha | `[mean(r_p) - r_f,daily - beta * (mean(r_b) - r_f,daily)] * 252` |
+| R-squared | Squared Pearson correlation of aligned returns |
+| Pearson correlation | Correlation of aligned portfolio and benchmark returns |
+| Outperformance frequency | Fraction of aligned observations where active return is positive |
+| CAGR difference | `portfolio_CAGR - benchmark_CAGR` |
+
+Standard benchmark statistics use the shared metrics engine: total return, CAGR, annualised
+volatility, annualised Sharpe ratio, maximum drawdown, arithmetic annualised return, and observation
+count. Undefined statistics (for example beta or the information ratio when the relevant variance is
+zero) are `NaN` and displayed as `N/A`; they are never replaced with zero or infinity. Tiny
+floating-point variance is treated as zero so numerical noise does not produce spurious ratios.
+
+### Rolling analytics
+- Rolling beta, tracking error, information ratio, and correlation are available for **21, 63, 126,
+  and 252** observation windows.
+- Each point uses only the trailing window ending on that date, so there is **no look-ahead leakage**.
+- Incomplete initial windows are omitted rather than padded. Undefined windows remain gaps (shown as
+  `N/A`), never zero.
+
+### Dashboard workflow
+- The **Benchmark Comparison** tab shows comparison KPIs, portfolio-versus-benchmark wealth, relative
+  wealth, comparative drawdowns, a risk-return comparison table, and a rolling-analytics selector.
+- Alignment warnings and excluded-date counts are displayed above the comparison.
+- Comparison results are recomputed from the current allocation and risk-free rate on every run, so
+  changing weights, asset selection, or the risk-free rate updates the benchmark tab immediately.
+  No stale benchmark result is cached.
+- Benchmark comparison is descriptive historical analysis, not a forecast or personalised investment
+  recommendation.
+
+### Assumptions and limitations
+- A benchmark label is **not** proof that a series is an actual index. Users are responsible for
+  supplying data they are entitled to use.
+- Relative metrics are in-sample historical estimates and are sensitive to the chosen comparison
+  period.
+- Beta, alpha, correlation, and R-squared assume a stable linear relationship over the period, which
+  may not hold.
+- Alignment can shorten the analysis period when the two series have different calendars.
+- Non-daily observations make 252-period annualisation approximate.
+- No paid market-data APIs, external market-data dependencies, or fabricated actual market data are
+  used.
 
 ---
 
@@ -321,7 +419,7 @@ PortfolioIQ/
 │   ├── metrics.py             # Returns, risk, drawdown, covariance, summary
 │   ├── portfolio.py           # Weights, portfolio returns/wealth, risk analytics
 │   ├── optimization.py        # Constrained optimisation, frontier, random portfolios
-│   ├── benchmark.py           # Planned: benchmark alignment & comparison
+│   ├── benchmark.py           # Date alignment, relative metrics, rolling analytics
 │   ├── stress.py              # Planned: stress testing
 │   ├── charts.py              # Plotly figure builders
 │   └── reports.py             # Planned: downloadable reports
@@ -334,6 +432,7 @@ PortfolioIQ/
 │   ├── test_metrics.py        # Financial metric tests
 │   ├── test_portfolio.py      # Allocation, portfolio performance, and risk tests
 │   ├── test_optimization.py   # Optimisation, constraints, and frontier tests
+│   ├── test_benchmark.py      # Alignment, relative metrics, and rolling tests
 │   └── test_charts.py         # Plotly chart builder tests
 ├── .streamlit/
 │   └── config.toml
@@ -405,7 +504,7 @@ PortfolioIQ is intended strictly for **educational and informational purposes**.
 constitute financial advice, investment advice, or personalised investment recommendations. Past
 performance—real or synthetic—is not indicative of future results.
 
-Portfolio optimisation is an in-sample educational modelling tool, not a forecast or advisory
-system. Benchmark comparison, stress testing, and downloadable report exports are **not implemented**
-in Phase 04 and remain planned for later phases. Past performance—real or synthetic—is not
+Portfolio optimisation and benchmark comparison are in-sample educational modelling tools, not
+forecasts or advisory systems. Stress testing and downloadable report exports are **not implemented**
+in Phase 05 and remain planned for later phases. Past performance—real or synthetic—is not
 indicative of future results, and optimised weights are not investment recommendations.

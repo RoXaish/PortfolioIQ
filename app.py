@@ -1,4 +1,4 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 04 dashboard)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 05 dashboard)."""
 
 from __future__ import annotations
 
@@ -8,25 +8,39 @@ import math
 import pandas as pd
 import streamlit as st
 
+from portfolioiq.benchmark import (
+    ROLLING_METRIC_LABELS,
+    ROLLING_WINDOW_OPTIONS,
+    BenchmarkError,
+    build_benchmark_comparison,
+    rolling_benchmark_metrics,
+)
 from portfolioiq.charts import (
     allocation_comparison_figure,
     allocation_donut_figure,
+    benchmark_wealth_figure,
+    comparative_drawdown_figure,
     correlation_heatmap_figure,
     drawdown_figure,
     efficient_frontier_figure,
     investment_value_figure,
     normalised_assets_figure,
     portfolio_wealth_figure,
+    relative_wealth_figure,
     return_distribution_figure,
     risk_contribution_comparison_figure,
     risk_contribution_figure,
+    rolling_benchmark_figure,
     weight_vs_risk_figure,
 )
 from portfolioiq.data import (
+    BENCHMARK_LABEL_OPTIONS,
+    BENCHMARK_TEMPLATE_FILENAME,
     SYNTHETIC_BENCHMARK_COLUMN,
     SYNTHETIC_SERIES_DESCRIPTIONS,
     DataValidationError,
     PriceDataset,
+    benchmark_template_csv,
     load_benchmark_csv,
     load_demo_dataset,
     load_price_csv,
@@ -154,7 +168,8 @@ def _render_dataset_overview(dataset: PriceDataset) -> None:
         )
     else:
         st.caption(
-            "No benchmark designated. Benchmark comparison will be enabled in a later phase."
+            "No benchmark designated. Benchmark comparison is unavailable until an "
+            "in-file column or separate benchmark CSV is supplied."
         )
 
 
@@ -582,8 +597,180 @@ def _render_asset_analysis(
     )
 
 
+def _performance_comparison_table(comparison) -> pd.DataFrame:
+    """Build the side-by-side risk-return comparison table."""
+    rows: list[dict[str, str]] = []
+    for label, performance in (
+        ("Portfolio", comparison.portfolio.performance),
+        (comparison.benchmark_name, comparison.benchmark_performance),
+    ):
+        rows.append(
+            {
+                "Series": str(label),
+                "Total Return": _format_percent(float(performance["total_return"])),
+                "CAGR": _format_percent(float(performance["cagr"])),
+                "Annualised Volatility": _format_percent(
+                    float(performance["annualised_volatility"])
+                ),
+                "Annualised Sharpe": _format_ratio(
+                    float(performance["annualised_sharpe"])
+                ),
+                "Maximum Drawdown": _format_percent(
+                    float(performance["max_drawdown"])
+                ),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _render_benchmark_comparison(comparison, *, dataset_signature: str) -> None:
+    """Render benchmark alignment, relative metrics, charts, and rolling analytics."""
+    metrics = comparison.metrics
+    source_kind = (
+        "synthetic, fictional simulation (not actual Nifty 50 or market history)"
+        if comparison.benchmark_is_synthetic
+        else "user-supplied series shown exactly as provided"
+    )
+    st.markdown(f"**Benchmark:** `{comparison.benchmark_name}` — {source_kind}")
+    st.caption(
+        f"Comparison period: {comparison.start_date.date()} to "
+        f"{comparison.end_date.date()} | Aligned price observations: "
+        f"{comparison.aligned_price_observations} | Aligned return observations: "
+        f"{comparison.return_observations} | Asset-only observations excluded: "
+        f"{comparison.excluded_asset_observations} | Benchmark-only observations "
+        f"excluded: {comparison.excluded_benchmark_observations}"
+    )
+    for warning in comparison.warnings:
+        st.warning(warning)
+
+    first_row = st.columns(6)
+    first_row[0].metric(
+        "Portfolio Total Return",
+        _format_percent(float(metrics["portfolio_total_return"])),
+    )
+    first_row[1].metric(
+        "Benchmark Total Return",
+        _format_percent(float(metrics["benchmark_total_return"])),
+    )
+    first_row[2].metric(
+        "Cumulative Difference",
+        _format_percent(float(metrics["cumulative_active_return_difference"])),
+    )
+    first_row[3].metric(
+        "Annualised Active Return",
+        _format_percent(float(metrics["annualised_active_return"])),
+    )
+    first_row[4].metric(
+        "Tracking Error", _format_percent(float(metrics["tracking_error"]))
+    )
+    first_row[5].metric(
+        "Information Ratio", _format_ratio(float(metrics["information_ratio"]))
+    )
+
+    second_row = st.columns(6)
+    second_row[0].metric("Beta", _format_ratio(float(metrics["beta"])))
+    second_row[1].metric(
+        "Jensen's Alpha", _format_percent(float(metrics["jensen_alpha"]))
+    )
+    second_row[2].metric("R-squared", _format_ratio(float(metrics["r_squared"])))
+    second_row[3].metric(
+        "Pearson Correlation", _format_ratio(float(metrics["correlation"]))
+    )
+    second_row[4].metric(
+        "Outperformance Frequency",
+        _format_percent(float(metrics["outperformance_frequency"])),
+    )
+    second_row[5].metric(
+        "CAGR Difference", _format_percent(float(metrics["cagr_difference"]))
+    )
+
+    st.plotly_chart(
+        benchmark_wealth_figure(
+            comparison.portfolio_wealth,
+            comparison.benchmark_wealth,
+            benchmark_label=str(comparison.benchmark_name),
+        ),
+        width="stretch",
+        key=f"benchmark_wealth_chart_{dataset_signature}",
+    )
+    st.plotly_chart(
+        relative_wealth_figure(
+            comparison.relative_wealth,
+            benchmark_label=str(comparison.benchmark_name),
+        ),
+        width="stretch",
+        key=f"benchmark_relative_wealth_chart_{dataset_signature}",
+    )
+    st.plotly_chart(
+        comparative_drawdown_figure(
+            drawdown_series(comparison.portfolio_wealth),
+            drawdown_series(comparison.benchmark_wealth),
+            benchmark_label=str(comparison.benchmark_name),
+        ),
+        width="stretch",
+        key=f"benchmark_drawdown_chart_{dataset_signature}",
+    )
+
+    st.markdown("**Risk-Return Comparison**")
+    st.dataframe(
+        _performance_comparison_table(comparison),
+        hide_index=True,
+        width="stretch",
+    )
+    st.caption(
+        "Portfolio and benchmark wealth both start at the same initial wealth on the "
+        "first common date. Relative wealth is portfolio wealth divided by benchmark "
+        "wealth minus one. Beta is sample covariance divided by sample benchmark "
+        "variance; Jensen's alpha is the annualised historical CAPM estimate using the "
+        "configured risk-free rate. Undefined statistics are shown as N/A."
+    )
+
+    st.markdown("**Rolling Analytics**")
+    rolling_window = st.selectbox(
+        "Rolling window (observations)",
+        options=ROLLING_WINDOW_OPTIONS,
+        index=1,
+        key=f"benchmark_rolling_window_{dataset_signature}",
+    )
+    rolling = rolling_benchmark_metrics(
+        comparison.portfolio_returns,
+        comparison.benchmark_returns,
+        window=int(rolling_window),
+    )
+    if rolling.empty:
+        st.info(
+            f"A {int(rolling_window)}-observation rolling window requires at least "
+            f"{int(rolling_window)} aligned return observations; this comparison has "
+            f"{comparison.return_observations}."
+        )
+        return
+    metric = st.selectbox(
+        "Rolling metric",
+        options=tuple(ROLLING_METRIC_LABELS),
+        format_func=lambda key: ROLLING_METRIC_LABELS[key],
+        key=f"benchmark_rolling_metric_{dataset_signature}_{int(rolling_window)}",
+    )
+    st.plotly_chart(
+        rolling_benchmark_figure(
+            rolling,
+            metric=metric,
+            benchmark_label=str(comparison.benchmark_name),
+        ),
+        width="stretch",
+        key=(
+            f"benchmark_rolling_chart_{dataset_signature}_"
+            f"{int(rolling_window)}_{metric}"
+        ),
+    )
+    st.caption(
+        "Each rolling observation uses only the trailing window ending on that date, so "
+        "there is no look-ahead leakage. Incomplete initial windows are omitted and "
+        "undefined windows are left as gaps (N/A), never filled with zero."
+    )
+
+
 def main() -> None:
-    """Render the Phase 03 PortfolioIQ dashboard."""
+    """Render the Phase 05 PortfolioIQ dashboard."""
     st.set_page_config(
         page_title="PortfolioIQ — Investment Portfolio & Risk Analyzer",
         layout="wide",
@@ -649,12 +836,18 @@ def main() -> None:
                 type=["csv"],
                 key="benchmark_csv",
             )
+            st.download_button(
+                "Download illustrative benchmark CSV template",
+                data=benchmark_template_csv(),
+                file_name=BENCHMARK_TEMPLATE_FILENAME,
+                mime="text/csv",
+                key="benchmark_template_download_upload",
+            )
 
     st.info(
-        "Phase 04 scope: constrained mean-variance optimisation and an interactive "
-        "efficient frontier, alongside the Phase 03 portfolio and risk analytics. "
-        "Benchmark comparison, stress testing, and report exports remain planned for "
-        "later phases."
+        "Phase 05 scope: date-aligned benchmark comparison, relative performance and "
+        "rolling analytics alongside portfolio construction, risk, and optimisation. "
+        "Stress testing and report exports remain planned for later phases."
     )
 
     if data_source == "Synthetic Demo Mode":
@@ -712,6 +905,60 @@ def main() -> None:
             "and exclude transaction costs, taxes, and slippage."
         )
 
+        st.divider()
+        st.header("Benchmark")
+        benchmark_mode = "No benchmark"
+        benchmark_name: str | None = None
+        if dataset.benchmark is not None:
+            benchmark_mode = st.radio(
+                "Benchmark comparison",
+                options=("Use benchmark", "No benchmark"),
+                index=0,
+                key=f"benchmark_mode_{dataset_signature}",
+                help=(
+                    "No-benchmark mode disables the comparison tab. A designated "
+                    "benchmark is never assumed to be an actual market index."
+                ),
+            )
+            synthetic_default = BENCHMARK_LABEL_OPTIONS.index("Custom Benchmark")
+            label_choice = st.selectbox(
+                "Benchmark label",
+                options=BENCHMARK_LABEL_OPTIONS,
+                index=synthetic_default if dataset.is_synthetic else 0,
+                key=f"benchmark_label_{dataset_signature}",
+                disabled=benchmark_mode == "No benchmark",
+                help=(
+                    "Nifty 50 and Nifty 50 TRI are labels only. They do not make the "
+                    "supplied series actual index data."
+                ),
+            )
+            if label_choice == "Custom Benchmark":
+                custom_label = st.text_input(
+                    "Custom benchmark name",
+                    value=str(dataset.benchmark.name),
+                    key=f"benchmark_custom_label_{dataset_signature}",
+                    disabled=benchmark_mode == "No benchmark",
+                )
+                benchmark_name = custom_label.strip() or str(dataset.benchmark.name)
+            else:
+                benchmark_name = label_choice
+        else:
+            st.caption(
+                "No benchmark is designated for this dataset. Upload a separate "
+                "benchmark CSV or name a benchmark column to enable comparison."
+            )
+
+        if dataset.is_synthetic:
+            st.caption(
+                "Synthetic benchmark disclosure: the demo benchmark is a fictional "
+                "Nifty 50-style simulation, NOT actual index history."
+            )
+        elif dataset.benchmark is not None:
+            st.caption(
+                "Uploaded benchmark disclosure: the series is displayed exactly as "
+                "supplied and is not verified against any real index."
+            )
+
     if not selected_assets:
         st.warning("Select at least one investable asset to build a portfolio.")
         return
@@ -739,13 +986,36 @@ def main() -> None:
         st.error(f"Could not calculate portfolio analytics: {exc}")
         return
 
-    overview_tab, performance_tab, risk_tab, optimisation_tab, asset_tab = st.tabs(
+    benchmark_comparison = None
+    benchmark_error: str | None = None
+    if dataset.benchmark is not None and benchmark_mode == "Use benchmark":
+        try:
+            benchmark_comparison = build_benchmark_comparison(
+                portfolio_prices,
+                weights,
+                dataset.benchmark,
+                benchmark_name=benchmark_name,
+                benchmark_is_synthetic=dataset.is_synthetic,
+                risk_free_rate_annual=risk_free_rate_pct / 100.0,
+            )
+        except (BenchmarkError, MetricError, PortfolioError) as exc:
+            benchmark_error = str(exc)
+
+    (
+        overview_tab,
+        performance_tab,
+        risk_tab,
+        optimisation_tab,
+        asset_tab,
+        benchmark_tab,
+    ) = st.tabs(
         [
             "Overview",
             "Performance",
             "Risk & Diversification",
             "Portfolio Optimisation",
             "Asset Analysis",
+            "Benchmark Comparison",
         ]
     )
     with overview_tab:
@@ -769,6 +1039,25 @@ def main() -> None:
         )
     with asset_tab:
         _render_asset_analysis(dataset, risk_free_rate_pct=risk_free_rate_pct)
+    with benchmark_tab:
+        if dataset.benchmark is None:
+            st.info(
+                "No benchmark is designated. Upload a separate benchmark CSV or "
+                "designate an in-file benchmark column to enable comparison. The "
+                "sidebar provides a downloadable illustrative template."
+            )
+        elif benchmark_mode == "No benchmark":
+            st.info(
+                "No-benchmark mode is active. Portfolio analytics are fully available, "
+                "but relative performance metrics are not calculated."
+            )
+        elif benchmark_error is not None:
+            st.error(f"Benchmark comparison failed: {benchmark_error}")
+        else:
+            _render_benchmark_comparison(
+                benchmark_comparison,
+                dataset_signature=dataset_signature,
+            )
 
 
 def _optimisation_signature(

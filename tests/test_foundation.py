@@ -112,6 +112,7 @@ def test_streamlit_phase03_dashboard_sections() -> None:
         "Risk & Diversification",
         "Portfolio Optimisation",
         "Asset Analysis",
+        "Benchmark Comparison",
     ]
     metric_labels = [metric.label for metric in at.metric]
     for label in (
@@ -242,3 +243,134 @@ def test_streamlit_optimisation_reset_returns_to_equal_mode() -> None:
     assert allocation_mode.value == "Equal weight"
     metric_pairs = {metric.label: metric.value for metric in at.metric}
     assert "Total Return" in metric_pairs
+
+
+def test_streamlit_benchmark_tab_renders_relative_metrics() -> None:
+    """The synthetic demo renders the Phase 05 benchmark comparison."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert "Benchmark Comparison" in [tab.label for tab in at.tabs]
+    metric_labels = [metric.label for metric in at.metric]
+    for label in (
+        "Portfolio Total Return",
+        "Benchmark Total Return",
+        "Cumulative Difference",
+        "Annualised Active Return",
+        "Tracking Error",
+        "Information Ratio",
+        "Beta",
+        "Jensen's Alpha",
+        "R-squared",
+        "Pearson Correlation",
+        "Outperformance Frequency",
+        "CAGR Difference",
+    ):
+        assert label in metric_labels
+    assert any(
+        "Synthetic benchmark disclosure" in caption.value for caption in at.caption
+    )
+    rolling_windows = [
+        selectbox
+        for selectbox in at.selectbox
+        if selectbox.label == "Rolling window (observations)"
+    ]
+    assert rolling_windows and rolling_windows[0].value == 63
+
+
+def test_streamlit_no_benchmark_mode_hides_relative_metrics() -> None:
+    """Selecting no-benchmark mode disables comparison without breaking analytics."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    benchmark_mode = next(
+        radio for radio in at.radio if radio.label == "Benchmark comparison"
+    )
+    benchmark_mode.set_value("No benchmark")
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any("No-benchmark mode is active" in info.value for info in at.info)
+    metric_labels = [metric.label for metric in at.metric]
+    assert "Beta" not in metric_labels
+    assert "Total Return" in metric_labels
+
+
+def test_streamlit_benchmark_updates_after_allocation_change() -> None:
+    """Benchmark relative metrics follow the currently applied allocation."""
+    import app as app_module
+    from portfolioiq.data import load_demo_dataset
+
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    before = {metric.label: metric.value for metric in at.metric}
+
+    dataset = load_demo_dataset()
+    signature = app_module._dataset_signature(dataset)
+    selection_key = app_module._hash_key(signature, *dataset.asset_names)
+    weights = {asset: 0.0 for asset in dataset.asset_names}
+    weights[dataset.asset_names[0]] = 1.0
+    at.session_state[f"applied_weights_{selection_key}"] = weights
+    at.session_state[f"allocation_mode_{signature}"] = "Custom weights"
+    at.run(timeout=30)
+
+    after = {metric.label: metric.value for metric in at.metric}
+    assert not at.exception
+    assert before["Beta"] != after["Beta"]
+
+
+def test_streamlit_risk_free_rate_change_updates_benchmark_alpha() -> None:
+    """Benchmark alpha recomputes when the risk-free rate changes."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    before = {metric.label: metric.value for metric in at.metric}
+
+    risk_free = next(
+        number_input
+        for number_input in at.number_input
+        if number_input.label == "Annual Risk-Free Rate (%)"
+    )
+    risk_free.set_value(2.0)
+    at.run(timeout=30)
+    after = {metric.label: metric.value for metric in at.metric}
+
+    assert not at.exception
+    assert before["Jensen's Alpha"] != after["Jensen's Alpha"]
+
+
+def test_streamlit_benchmark_label_selection_is_applied() -> None:
+    """The selected benchmark label is shown without implying real index data."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    label_select = next(
+        selectbox for selectbox in at.selectbox if selectbox.label == "Benchmark label"
+    )
+    label_select.set_value("Nifty 50 TRI")
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any("Nifty 50 TRI" in markdown.value for markdown in at.markdown)
+    assert any(
+        "NOT actual index history" in caption.value for caption in at.caption
+    )
+
+
+def test_streamlit_rolling_window_selection_updates_chart() -> None:
+    """Changing the rolling window keeps the benchmark tab operational."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    window_select = next(
+        selectbox
+        for selectbox in at.selectbox
+        if selectbox.label == "Rolling window (observations)"
+    )
+    window_select.set_value(252)
+    at.run(timeout=30)
+
+    assert not at.exception
+    window_select = next(
+        selectbox
+        for selectbox in at.selectbox
+        if selectbox.label == "Rolling window (observations)"
+    )
+    assert window_select.value == 252

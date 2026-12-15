@@ -549,6 +549,194 @@ def allocation_comparison_figure(
     return figure
 
 
+def _aligned_series_pair(
+    first: pd.Series,
+    second: pd.Series,
+) -> tuple[pd.Series, pd.Series]:
+    """Align two chart series by index without filling missing observations."""
+    first_series = _series(first)
+    second_series = _series(second)
+    if first_series.index.equals(second_series.index):
+        return first_series, second_series
+    common = first_series.index[first_series.index.isin(second_series.index)]
+    if len(common) == 0:
+        raise ValueError("chart series must share at least one index label.")
+    return first_series.loc[common], second_series.loc[common]
+
+
+def benchmark_wealth_figure(
+    portfolio_wealth: pd.Series,
+    benchmark_wealth: pd.Series,
+    *,
+    benchmark_label: str = "Benchmark",
+    title: str | None = None,
+) -> go.Figure:
+    """Build a base-100 portfolio-versus-benchmark wealth comparison."""
+    portfolio, benchmark = _aligned_series_pair(portfolio_wealth, benchmark_wealth)
+    if len(portfolio) == 0:
+        raise ValueError("wealth series must contain at least one observation.")
+    chart_title = title or f"Portfolio vs {benchmark_label} Wealth (Base = 100)"
+    figure = go.Figure()
+    for name, series, colour in (
+        ("Portfolio", portfolio, PRIMARY),
+        (benchmark_label, benchmark, ACCENT),
+    ):
+        figure.add_trace(
+            go.Scatter(
+                x=series.index,
+                y=series.to_numpy(dtype=float),
+                mode="lines",
+                name=str(name),
+                line={"color": colour, "width": 2},
+                hovertemplate=(
+                    f"{name}<br>%{{x|%Y-%m-%d}}<br>"
+                    "Wealth index: %{y:,.2f}<extra></extra>"
+                ),
+            )
+        )
+    return _base_layout(
+        figure,
+        title=chart_title,
+        showlegend=True,
+        y_title="Wealth index (base 100)",
+    )
+
+
+def relative_wealth_figure(
+    relative_wealth: pd.Series,
+    *,
+    benchmark_label: str = "Benchmark",
+    title: str | None = None,
+) -> go.Figure:
+    """Build a relative-wealth chart in percent with an explicit zero line."""
+    series = _series(relative_wealth) * 100.0
+    chart_title = title or f"Relative Wealth vs {benchmark_label}"
+    figure = go.Figure(
+        go.Scatter(
+            x=series.index,
+            y=series.to_numpy(dtype=float),
+            mode="lines",
+            name="Relative wealth",
+            line={"color": PRIMARY, "width": 2},
+            hovertemplate=(
+                "%{x|%Y-%m-%d}<br>Relative wealth: %{y:.2f}%<extra></extra>"
+            ),
+        )
+    )
+    figure.add_hline(
+        y=0.0,
+        line={"color": MUTED, "width": 1, "dash": "dash"},
+        annotation_text="Equal wealth",
+        annotation_position="bottom right",
+        annotation_font={"size": 10, "color": MUTED},
+    )
+    figure = _base_layout(
+        figure,
+        title=chart_title,
+        y_title="Relative wealth (%)",
+    )
+    figure.update_yaxes(ticksuffix="%")
+    return figure
+
+
+def comparative_drawdown_figure(
+    portfolio_drawdown: pd.Series,
+    benchmark_drawdown: pd.Series,
+    *,
+    benchmark_label: str = "Benchmark",
+    title: str = "Portfolio vs Benchmark Drawdowns",
+) -> go.Figure:
+    """Build comparative drawdown paths in percent without filling gaps."""
+    portfolio, benchmark = _aligned_series_pair(
+        portfolio_drawdown, benchmark_drawdown
+    )
+    figure = go.Figure()
+    for name, series, colour, dash in (
+        ("Portfolio", portfolio, NEGATIVE, None),
+        (benchmark_label, benchmark, ACCENT, "dot"),
+    ):
+        figure.add_trace(
+            go.Scatter(
+                x=series.index,
+                y=series.to_numpy(dtype=float) * 100.0,
+                mode="lines",
+                name=str(name),
+                line={"color": colour, "width": 1.8, "dash": dash},
+                hovertemplate=(
+                    f"{name}<br>%{{x|%Y-%m-%d}}<br>"
+                    "Drawdown: %{y:.2f}%<extra></extra>"
+                ),
+            )
+        )
+    figure = _base_layout(
+        figure,
+        title=title,
+        showlegend=True,
+        y_title="Drawdown (%)",
+    )
+    figure.update_yaxes(ticksuffix="%")
+    return figure
+
+
+def rolling_benchmark_figure(
+    rolling: pd.DataFrame,
+    *,
+    metric: str = "beta",
+    benchmark_label: str = "Benchmark",
+    title: str | None = None,
+) -> go.Figure:
+    """Build a rolling benchmark statistic chart with a reference line."""
+    from portfolioiq.benchmark import ROLLING_METRIC_COLUMNS, ROLLING_METRIC_LABELS
+
+    if not isinstance(rolling, pd.DataFrame) or metric not in rolling.columns:
+        raise ValueError(
+            f"rolling must be a DataFrame containing the '{metric}' column."
+        )
+    if metric not in ROLLING_METRIC_COLUMNS:
+        raise ValueError(f"Unsupported rolling metric: {metric!r}.")
+    percent_metric = metric == "tracking_error"
+    series = _series(rolling[metric])
+    values = series.to_numpy(dtype=float) * (100.0 if percent_metric else 1.0)
+    chart_title = title or f"{ROLLING_METRIC_LABELS[metric]} vs {benchmark_label}"
+    figure = go.Figure(
+        go.Scatter(
+            x=series.index,
+            y=values,
+            mode="lines",
+            name=ROLLING_METRIC_LABELS[metric],
+            line={"color": PRIMARY, "width": 2},
+            connectgaps=False,
+            hovertemplate=(
+                "%{x|%Y-%m-%d}<br>"
+                + ROLLING_METRIC_LABELS[metric]
+                + (": %{y:.2f}%<extra></extra>" if percent_metric else ": %{y:.3f}<extra></extra>")
+            ),
+        )
+    )
+    reference = 1.0 if metric == "beta" else 0.0
+    reference_label = "Beta = 1" if metric == "beta" else "Zero"
+    figure.add_hline(
+        y=reference,
+        line={"color": MUTED, "width": 1, "dash": "dash"},
+        annotation_text=reference_label,
+        annotation_position="bottom right",
+        annotation_font={"size": 10, "color": MUTED},
+    )
+    y_title = (
+        "Tracking error (%)"
+        if percent_metric
+        else ROLLING_METRIC_LABELS[metric]
+    )
+    figure = _base_layout(
+        figure,
+        title=chart_title,
+        y_title=y_title,
+    )
+    if percent_metric:
+        figure.update_yaxes(ticksuffix="%")
+    return figure
+
+
 def risk_contribution_comparison_figure(
     current: pd.DataFrame,
     optimised: pd.DataFrame,

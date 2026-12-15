@@ -10,9 +10,12 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from portfolioiq.data import (
+    BENCHMARK_LABEL_OPTIONS,
+    BENCHMARK_TEMPLATE_FILENAME,
     SYNTHETIC_ASSET_COLUMNS,
     SYNTHETIC_BENCHMARK_COLUMN,
     DataValidationError,
+    benchmark_template_csv,
     generate_demo_dataset,
     generate_demo_prices,
     load_benchmark_csv,
@@ -196,6 +199,29 @@ def test_separate_benchmark_requires_designation_when_multiple_columns() -> None
     frame = load_benchmark_csv(data, benchmark_column="BBB")
     assert list(frame.columns) == ["Date", "BBB"]
     assert frame["BBB"].tolist() == [200.0, 201.0]
+
+
+def test_benchmark_template_is_illustrative_and_loadable() -> None:
+    template = benchmark_template_csv()
+    frame = pd.read_csv(io.StringIO(template))
+
+    assert list(frame.columns) == ["Date", "BENCHMARK"]
+    assert len(frame) == 5
+    assert frame["BENCHMARK"].tolist() == [100.0, 100.5, 100.2, 101.1, 101.4]
+    assert frame["Date"].is_monotonic_increasing
+
+    loaded = load_benchmark_csv(template.encode("utf-8"))
+    assert list(loaded.columns) == ["Date", "BENCHMARK"]
+    assert loaded["BENCHMARK"].tolist() == frame["BENCHMARK"].tolist()
+
+
+def test_benchmark_label_options_and_template_filename() -> None:
+    assert BENCHMARK_LABEL_OPTIONS == (
+        "Nifty 50",
+        "Nifty 50 TRI",
+        "Custom Benchmark",
+    )
+    assert BENCHMARK_TEMPLATE_FILENAME.endswith(".csv")
 
 
 def test_generate_demo_dataset_marks_synthetic_and_separates_benchmark() -> None:

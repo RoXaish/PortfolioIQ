@@ -373,3 +373,123 @@ def test_phase04_chart_builders_do_not_mutate_inputs() -> None:
     pd.testing.assert_frame_equal(frontier, frontier_snapshot)
     pd.testing.assert_frame_equal(allocations, allocations_snapshot)
     pd.testing.assert_frame_equal(current, current_snapshot)
+
+
+def test_benchmark_wealth_figure_plots_portfolio_and_benchmark() -> None:
+    portfolio = pd.Series([100.0, 105.0, 103.0], index=_dates()[:3])
+    benchmark = pd.Series([100.0, 101.0, 102.0], index=_dates()[:3])
+
+    figure = charts.benchmark_wealth_figure(
+        portfolio, benchmark, benchmark_label="Nifty 50 TRI"
+    )
+
+    assert len(figure.data) == 2
+    assert figure.data[0].name == "Portfolio"
+    assert figure.data[1].name == "Nifty 50 TRI"
+    assert np.allclose(figure.data[0].y, [100.0, 105.0, 103.0])
+    assert np.allclose(figure.data[1].y, [100.0, 101.0, 102.0])
+    assert "Wealth index" in figure.data[0].hovertemplate
+    assert figure.layout.showlegend is True
+    assert "Nifty 50 TRI" in figure.layout.title.text
+
+
+def test_benchmark_wealth_figure_aligns_series_without_filling() -> None:
+    portfolio = pd.Series([100.0, 105.0, 103.0], index=_dates()[:3])
+    benchmark = pd.Series([101.0, 102.0], index=_dates()[1:3])
+
+    figure = charts.benchmark_wealth_figure(portfolio, benchmark)
+
+    assert list(figure.data[0].x) == list(_dates()[1:3])
+    assert np.allclose(figure.data[0].y, [105.0, 103.0])
+    assert np.allclose(figure.data[1].y, [101.0, 102.0])
+
+
+def test_benchmark_wealth_figure_rejects_no_shared_dates() -> None:
+    with pytest.raises(ValueError, match="share at least one"):
+        charts.benchmark_wealth_figure(
+            pd.Series([100.0, 101.0], index=_dates()[:2]),
+            pd.Series([100.0, 101.0], index=_dates()[2:]),
+        )
+
+
+def test_relative_wealth_figure_uses_percent_and_zero_line() -> None:
+    relative = pd.Series([0.0, 0.015, -0.02], index=_dates()[:3])
+
+    figure = charts.relative_wealth_figure(relative, benchmark_label="Custom")
+
+    assert np.allclose(figure.data[0].y, [0.0, 1.5, -2.0])
+    assert figure.layout.yaxis.ticksuffix == "%"
+    assert "Relative wealth" in figure.data[0].hovertemplate
+    assert figure.layout.shapes[0].y0 == 0.0
+    assert "Custom" in figure.layout.title.text
+
+
+def test_comparative_drawdown_figure_uses_percent_paths() -> None:
+    portfolio = pd.Series([0.0, -0.05, -0.1], index=_dates()[:3])
+    benchmark = pd.Series([0.0, -0.02, -0.04], index=_dates()[:3])
+
+    figure = charts.comparative_drawdown_figure(
+        portfolio, benchmark, benchmark_label="Benchmark"
+    )
+
+    assert len(figure.data) == 2
+    assert np.allclose(figure.data[0].y, [0.0, -5.0, -10.0])
+    assert np.allclose(figure.data[1].y, [0.0, -2.0, -4.0])
+    assert figure.data[1].line.dash == "dot"
+    assert figure.layout.yaxis.ticksuffix == "%"
+
+
+def test_rolling_benchmark_figure_beta_and_tracking_error() -> None:
+    rolling = pd.DataFrame(
+        {
+            "beta": [0.9, 1.1, np.nan],
+            "tracking_error": [0.02, 0.03, np.nan],
+            "information_ratio": [0.5, 0.4, np.nan],
+            "correlation": [0.8, 0.7, np.nan],
+        },
+        index=_dates()[:3],
+    )
+
+    beta_figure = charts.rolling_benchmark_figure(rolling, metric="beta")
+    assert np.allclose(beta_figure.data[0].y, [0.9, 1.1, np.nan], equal_nan=True)
+    assert beta_figure.data[0].connectgaps is False
+    assert beta_figure.layout.shapes[0].y0 == 1.0
+    assert "Beta = 1" in beta_figure.layout.annotations[0].text
+
+    te_figure = charts.rolling_benchmark_figure(rolling, metric="tracking_error")
+    assert np.allclose(te_figure.data[0].y, [2.0, 3.0, np.nan], equal_nan=True)
+    assert te_figure.layout.yaxis.ticksuffix == "%"
+    assert te_figure.layout.shapes[0].y0 == 0.0
+
+
+def test_rolling_benchmark_figure_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="DataFrame containing"):
+        charts.rolling_benchmark_figure(pd.Series([1.0]), metric="beta")
+    with pytest.raises(ValueError, match="DataFrame containing"):
+        charts.rolling_benchmark_figure(pd.DataFrame({"other": [1.0]}), metric="beta")
+    with pytest.raises(ValueError, match="Unsupported rolling metric"):
+        charts.rolling_benchmark_figure(pd.DataFrame({"sharpe": [1.0]}), metric="sharpe")
+
+
+def test_phase05_chart_builders_do_not_mutate_inputs() -> None:
+    portfolio = pd.Series([100.0, 105.0, 103.0], index=_dates()[:3])
+    benchmark = pd.Series([100.0, 101.0, 102.0], index=_dates()[:3])
+    relative_snapshot = portfolio.copy()
+    rolling = pd.DataFrame(
+        {
+            "beta": [0.9, 1.1],
+            "tracking_error": [0.02, 0.03],
+            "information_ratio": [0.5, 0.4],
+            "correlation": [0.8, 0.7],
+        },
+        index=_dates()[:2],
+    )
+    rolling_snapshot = rolling.copy()
+
+    charts.benchmark_wealth_figure(portfolio, benchmark)
+    charts.relative_wealth_figure(relative_snapshot)
+    charts.comparative_drawdown_figure(portfolio, benchmark)
+    charts.rolling_benchmark_figure(rolling, metric="beta")
+
+    pd.testing.assert_series_equal(relative_snapshot, portfolio)
+    pd.testing.assert_frame_equal(rolling, rolling_snapshot)
