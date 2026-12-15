@@ -1,6 +1,6 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 05** | Phase 05: Benchmark Comparison & Relative Performance Analytics
+**Project 52 — Week 06** | Phase 06: Market Stress Testing & Scenario Analysis
 
 PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
 Python and Streamlit to help users understand portfolio performance, investment risk,
@@ -20,7 +20,7 @@ and verifiable.
 
 ## Current Status vs. Planned Functionality
 
-### Implemented (Phases 01–05)
+### Implemented (Phases 01-06)
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
 - Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
@@ -59,21 +59,30 @@ and verifiable.
   - No-look-ahead rolling beta, tracking error, information ratio, and correlation for 21, 63, 126,
     and 252 observations, with undefined windows left as gaps.
   - Downloadable illustrative benchmark CSV template; synthetic and uploaded-data disclosures.
-- Streamlit dashboard with six tabs (`Overview`, `Performance`, `Risk & Diversification`,
-  `Portfolio Optimisation`, `Asset Analysis`, `Benchmark Comparison`), sidebar
+- Market stress testing in `portfolioiq/stress.py`:
+  - Editable hypothetical asset shocks, including uniform preset scenarios from `-50%` to `+15%`.
+  - Portfolio impact, monetary gain/loss, remaining value, and per-asset contribution analysis.
+  - Retrospective historical-period stress over the dataset's actual dates, with portfolio return,
+    maximum drawdown, annualised volatility, worst single return, and asset returns.
+  - Date-aligned benchmark statistics for the same common window, with insufficient-overlap
+    disclosure instead of forward-filling.
+  - Current-versus-optimised allocation comparison under identical shocks, using only a valid,
+    non-stale optimisation result.
+- Streamlit dashboard with seven tabs (`Overview`, `Performance`, `Risk & Diversification`,
+  `Portfolio Optimisation`, `Asset Analysis`, `Benchmark Comparison`, `Stress Testing`), sidebar
   data-source/risk-free/portfolio/benchmark controls, editable custom allocation table with
   apply/reset and total/remaining feedback, an explicit optimisation-run workflow, apply/reset
   allocation actions, comparison KPIs, wealth/relative-wealth/drawdown/rolling charts, simulated INR
   investment value, and interactive Plotly charts.
 - Streamlit application shell with demo mode, uploaded-CSV mode, validation feedback, dataset
   overview, configurable risk-free rate, and a per-asset metrics table.
-- Foundation, ingestion, metrics, portfolio, optimisation, chart, and Streamlit `AppTest` suites.
+- Foundation, ingestion, metrics, portfolio, optimisation, benchmark, stress, chart, and Streamlit
+  `AppTest` suites.
 - Ruff linting, pytest with coverage, and GitHub Actions CI.
 
-### Planned for Phase 06+ (Not Yet Implemented)
-1. Historical and hypothetical market stress testing.
-2. Downloadable reports and full report exports.
-3. Public deployment hardening and additional production concerns.
+### Planned for Phase 07+ (Not Yet Implemented)
+1. Downloadable reports and full report exports.
+2. Public deployment hardening and additional production concerns.
 
 ---
 
@@ -237,6 +246,7 @@ All chart builders live in `portfolioiq/charts.py`, are independent of Streamlit
   portfolio, and minimum-variance point highlighted.
 - Pearson correlation heatmap with a **fixed `-1` to `+1` scale** centred at zero. Undefined
   correlations are left blank and labelled `N/A`, never replaced with zero.
+- Hypothetical shock contribution bars, scaled to portfolio-impact percentage points.
 
 ### Assumptions and limitations
 - Portfolio returns assume constant target weights with **daily rebalancing**.
@@ -318,7 +328,7 @@ rendering.
 - Mean-variance optimisation assumes a single-period quadratic utility framework and can produce
   concentrated allocations when inputs are noisy or highly correlated.
 - Transaction costs, taxes, rebalancing frictions, and estimation-error corrections are not modelled.
-- Stress testing and report export are not included in this phase.
+- Report export is not included in this phase.
 
 ---
 
@@ -408,6 +418,71 @@ floating-point variance is treated as zero so numerical noise does not produce s
 
 ---
 
+## Market Stress Testing & Scenario Analysis
+
+Stress testing lives in `portfolioiq/stress.py` and is independent of Streamlit. It provides two
+deliberately separate workflows: **hypothetical instantaneous shocks** and **retrospective
+historical-period analysis**. Neither workflow is a forecast, a probability model, or an advisory
+recommendation.
+
+### Hypothetical shocks
+- Every selected asset receives an editable percentage shock. Preset scenarios apply the same shock
+  to all assets: mild correction `-10%`, market correction `-20%`, severe crash `-35%`, extreme
+  stress `-50%`, and market recovery `+15%`. A custom scenario allows independent asset shocks.
+- Shocks are decimals and must be finite and greater than `-100%`; complete loss (`-100%`) is
+  permitted. Assets, labels, and weights must match the current portfolio exactly. Sequence shocks
+  are aligned positionally to the current weight order, while labelled shocks are aligned by label.
+- Calculations use the current target weights:
+
+| Concept | Formula / convention |
+| --- | --- |
+| Asset shock contribution | `c_i = w_i * s_i` |
+| Portfolio impact | `impact = sum(c_i)`; one-time, not compounded |
+| Monetary change | `initial_investment * impact` |
+| Remaining value | `initial_investment * (1 + impact)` |
+
+- Zero-weight assets contribute zero and are still displayed. Reordering labelled shocks never
+  changes the result. Inputs are never normalised, clipped, or mutated.
+- The dashboard displays the portfolio impact, monetary gain/loss, remaining simulated value, and a
+  per-asset contribution chart, plus a table of all predefined uniform scenarios.
+- When a valid optimisation result matches the current dataset, selected assets, and risk-free rate,
+  the same shocks are applied to the optimised weights for a current-versus-optimised comparison.
+  Stale optimisation results are never used.
+
+### Historical-period stress
+- The user selects a start and end date within the dataset's actual range. The window is restricted
+  to the selected assets, and prices are never filled, interpolated, or fabricated.
+- At least two aligned price observations are required. Portfolio returns are simple returns with
+  constant target weights and daily rebalancing, matching the rest of the application.
+- The analysis reports the horizon portfolio return, maximum drawdown, annualised volatility
+  (252 periods), worst single return, starting/ending simulated values, and per-asset returns. With
+  only one return observation, annualised volatility is undefined and displayed as `N/A`.
+- If a benchmark is designated, benchmark statistics are calculated only on dates common to the
+  portfolio and benchmark. Insufficient overlap is disclosed instead of being filled. The benchmark
+  is displayed as supplied and is never assumed to be an actual market index.
+- Historical analysis applies **today's** target weights retrospectively; it is not a replay of the
+  holdings that existed during the period.
+
+### Dashboard workflow
+- The **Stress Testing** tab offers hypothetical and historical modes, with editable shocks,
+  scenario presets, stress KPIs, contribution charts, and a predefined-scenario comparison table.
+- Hypothetical results update immediately from the current allocation because they do not require a
+  historical fit. Historical results also recompute from the current allocation and risk-free rate.
+- All results carry explicit educational-use and no-forecast disclosures.
+
+### Assumptions and limitations
+- Hypothetical scenarios are deterministic what-if calculations, **not** probabilistic projections.
+  No Monte Carlo simulation, Value at Risk (VaR), or Conditional VaR (CVaR) is calculated.
+- Shocks are one-time moves and do not model path dependency, volatility changes, correlation
+  regime shifts, liquidity, or compounding within the scenario.
+- Historical stress is in-sample and sensitive to the chosen window, which may be short or
+  unrepresentative.
+- Transaction costs, taxes, slippage, and rebalancing frictions are excluded.
+- Past performance, real or synthetic, is not indicative of future results. Scenario shocks are
+  assumptions, not predictions.
+
+---
+
 ## Architecture
 
 ```text
@@ -420,7 +495,7 @@ PortfolioIQ/
 │   ├── portfolio.py           # Weights, portfolio returns/wealth, risk analytics
 │   ├── optimization.py        # Constrained optimisation, frontier, random portfolios
 │   ├── benchmark.py           # Date alignment, relative metrics, rolling analytics
-│   ├── stress.py              # Planned: stress testing
+│   ├── stress.py              # Hypothetical cuts and historical-period stress analysis
 │   ├── charts.py              # Plotly figure builders
 │   └── reports.py             # Planned: downloadable reports
 ├── data/
@@ -433,6 +508,7 @@ PortfolioIQ/
 │   ├── test_portfolio.py      # Allocation, portfolio performance, and risk tests
 │   ├── test_optimization.py   # Optimisation, constraints, and frontier tests
 │   ├── test_benchmark.py      # Alignment, relative metrics, and rolling tests
+│   ├── test_stress.py         # Hypothetical shocks, historical stress, and edge cases
 │   └── test_charts.py         # Plotly chart builder tests
 ├── .streamlit/
 │   └── config.toml
@@ -504,7 +580,7 @@ PortfolioIQ is intended strictly for **educational and informational purposes**.
 constitute financial advice, investment advice, or personalised investment recommendations. Past
 performance—real or synthetic—is not indicative of future results.
 
-Portfolio optimisation and benchmark comparison are in-sample educational modelling tools, not
-forecasts or advisory systems. Stress testing and downloadable report exports are **not implemented**
-in Phase 05 and remain planned for later phases. Past performance—real or synthetic—is not
-indicative of future results, and optimised weights are not investment recommendations.
+Portfolio optimisation, benchmark comparison, and stress testing are in-sample educational
+modelling tools, not forecasts or advisory systems. Downloadable report exports are **not
+implemented** in Phase 06 and remain planned for a later phase. Past performance, real or synthetic,
+is not indicative of future results, and optimised weights are not investment recommendations.

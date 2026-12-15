@@ -493,3 +493,36 @@ def test_phase05_chart_builders_do_not_mutate_inputs() -> None:
 
     pd.testing.assert_series_equal(relative_snapshot, portfolio)
     pd.testing.assert_frame_equal(rolling, rolling_snapshot)
+
+
+def test_stress_contribution_figure_builds_percent_scaled_bars() -> None:
+    contributions = pd.Series(
+        {"AAA": -0.12, "BBB": 0.04, "CCC": np.nan},
+        name="contribution",
+    )
+
+    figure = charts.stress_contribution_figure(contributions)
+
+    assert isinstance(figure, go.Figure)
+    trace = figure.data[0]
+    assert trace.type == "bar"
+    assert trace.orientation == "h"
+    assert np.allclose(trace.x, [-12.0, 4.0, np.nan], equal_nan=True)
+    assert list(trace.y) == ["AAA", "BBB", "CCC"]
+    assert trace.marker.color[0] == charts.NEGATIVE
+    assert trace.marker.color[1] == charts.POSITIVE
+    assert trace.marker.color[2] == "rgba(0, 0, 0, 0)"
+    assert list(trace.customdata) == ["-12.00%", "+4.00%", "N/A"]
+    assert figure.layout.xaxis.ticksuffix == "%"
+    assert figure.layout.shapes[0].x0 == 0.0
+    assert "Shock contribution" in trace.hovertemplate
+
+
+def test_stress_contribution_figure_rejects_empty_and_does_not_mutate() -> None:
+    with pytest.raises(ValueError, match="at least one asset"):
+        charts.stress_contribution_figure(pd.Series(dtype="float64"))
+
+    contributions = pd.Series({"AAA": -0.12, "BBB": 0.04})
+    snapshot = contributions.copy()
+    charts.stress_contribution_figure(contributions, title="Custom title")
+    pd.testing.assert_series_equal(contributions, snapshot)

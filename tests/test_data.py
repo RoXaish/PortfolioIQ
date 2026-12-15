@@ -366,7 +366,10 @@ def test_dimension_parameter_validation() -> None:
 def test_streamlit_accepts_valid_uploaded_csv() -> None:
     app = AppTest.from_file(str(APP_PATH))
     app.run(timeout=30)
-    app.radio[0].set_value("Upload Historical CSV").run(timeout=30)
+    data_source = next(
+        radio for radio in app.radio if radio.label == "Select price data source"
+    )
+    data_source.set_value("Upload Historical CSV").run(timeout=30)
     app.file_uploader[0].set_value(("prices.csv", _valid_csv(), "text/csv")).run(timeout=30)
 
     assert not app.exception
@@ -379,7 +382,10 @@ def test_streamlit_reports_invalid_upload() -> None:
     invalid = _csv("Date,AAA", "2024-01-01,100", "2024-01-01,101")
     app = AppTest.from_file(str(APP_PATH))
     app.run(timeout=30)
-    app.radio[0].set_value("Upload Historical CSV").run(timeout=30)
+    data_source = next(
+        radio for radio in app.radio if radio.label == "Select price data source"
+    )
+    data_source.set_value("Upload Historical CSV").run(timeout=30)
     app.file_uploader[0].set_value(("bad.csv", invalid, "text/csv")).run(timeout=30)
 
     assert not app.exception

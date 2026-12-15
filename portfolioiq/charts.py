@@ -737,6 +737,52 @@ def rolling_benchmark_figure(
     return figure
 
 
+def stress_contribution_figure(
+    contributions: pd.Series,
+    *,
+    title: str = "Asset-Level Shock Contribution",
+) -> go.Figure:
+    """Build a horizontal bar chart of hypothetical shock contributions."""
+    series = _series(contributions)
+    if len(series) == 0:
+        raise ValueError("contributions must contain at least one asset.")
+    values = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float) * 100.0
+    labels = [str(label) for label in series.index]
+    customdata = [
+        "N/A" if np.isnan(value) else f"{value:+.2f}%" for value in values
+    ]
+    colours = [
+        "rgba(0, 0, 0, 0)"
+        if np.isnan(value)
+        else (NEGATIVE if value < 0 else POSITIVE)
+        for value in values
+    ]
+    figure = go.Figure(
+        go.Bar(
+            x=values,
+            y=labels,
+            orientation="h",
+            marker={"color": colours},
+            customdata=customdata,
+            hovertemplate=(
+                "%{y}<br>Shock contribution: %{customdata}<extra></extra>"
+            ),
+        )
+    )
+    figure.add_vline(
+        x=0.0,
+        line={"color": MUTED, "width": 1, "dash": "dash"},
+    )
+    figure = _base_layout(
+        figure,
+        title=title,
+        hovermode="closest",
+        x_title="Portfolio impact contribution (%)",
+    )
+    figure.update_xaxes(ticksuffix="%")
+    return figure
+
+
 def risk_contribution_comparison_figure(
     current: pd.DataFrame,
     optimised: pd.DataFrame,

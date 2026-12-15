@@ -113,6 +113,7 @@ def test_streamlit_phase03_dashboard_sections() -> None:
         "Portfolio Optimisation",
         "Asset Analysis",
         "Benchmark Comparison",
+        "Stress Testing",
     ]
     metric_labels = [metric.label for metric in at.metric]
     for label in (
@@ -156,7 +157,8 @@ def test_streamlit_custom_allocation_without_apply_shows_prompt() -> None:
     """Custom mode does not silently calculate before weights are applied."""
     at = AppTest.from_file(str(REPO_ROOT / "app.py"))
     at.run(timeout=30)
-    at.radio[1].set_value("Custom weights").run(timeout=30)
+    allocation_mode = next(radio for radio in at.radio if radio.label == "Allocation mode")
+    allocation_mode.set_value("Custom weights").run(timeout=30)
 
     assert not at.exception
     assert any(
@@ -374,3 +376,77 @@ def test_streamlit_rolling_window_selection_updates_chart() -> None:
         if selectbox.label == "Rolling window (observations)"
     )
     assert window_select.value == 252
+
+
+def test_streamlit_stress_tab_renders_hypothetical_scenario() -> None:
+    """The Phase 06 stress tab renders default shocks and disclosures."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert "Stress Testing" in [tab.label for tab in at.tabs]
+    metric_pairs = {metric.label: metric.value for metric in at.metric}
+    assert metric_pairs["Estimated Portfolio Change"] == "-10.00%"
+    assert metric_pairs["Remaining Portfolio Value"].startswith("INR ")
+    assert any(
+        "not a forecast" in caption.value for caption in at.caption
+    )
+    assert any(
+        "Predefined Scenario Comparison" in markdown.value
+        for markdown in at.markdown
+    )
+
+
+def test_streamlit_stress_historical_mode_renders_retrospective_metrics() -> None:
+    """Switching to historical mode uses actual dataset dates and benchmark alignment."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    mode = next(
+        radio for radio in at.radio if radio.label == "Stress-testing mode"
+    )
+    mode.set_value("Historical period")
+    at.run(timeout=30)
+
+    assert not at.exception
+    metric_labels = [metric.label for metric in at.metric]
+    for label in (
+        "Portfolio Return",
+        "Maximum Drawdown",
+        "Annualised Volatility",
+        "Worst Single Return",
+        "Starting Value",
+        "Ending Value",
+        "Estimated Change",
+        "Benchmark Return",
+        "Aligned Price Observations",
+    ):
+        assert label in metric_labels
+    assert any(
+        "Retrospective analysis applies today's target weights" in caption.value
+        for caption in at.caption
+    )
+
+
+def test_streamlit_stress_compares_only_valid_optimisation_results() -> None:
+    """Hypothetical shocks compare against a valid optimisation, not a stale one."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    assert any(
+        "Run a valid optimisation" in caption.value for caption in at.caption
+    )
+
+    at.button(key=f"run_optimisation_{signature}").click()
+    at.run(timeout=60)
+    assert not at.exception
+    assert any(
+        "Current vs Optimised Allocation (Same Shocks)" in markdown.value
+        for markdown in at.markdown
+    )
+
+    at.number_input(key=f"optimisation_max_weight_{signature}").set_value(50.0)
+    at.run(timeout=30)
+    assert not at.exception
+    assert any(
+        "Run a valid optimisation" in caption.value for caption in at.caption
+    )

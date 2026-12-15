@@ -1,4 +1,4 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 05 dashboard)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 06 dashboard)."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from portfolioiq.charts import (
     risk_contribution_comparison_figure,
     risk_contribution_figure,
     rolling_benchmark_figure,
+    stress_contribution_figure,
     weight_vs_risk_figure,
 )
 from portfolioiq.data import (
@@ -69,6 +70,15 @@ from portfolioiq.portfolio import (
     build_portfolio_analysis,
     equal_weights,
     validate_weights,
+)
+from portfolioiq.stress import (
+    CUSTOM_SCENARIO_LABEL,
+    HYPOTHETICAL_SCENARIO_DESCRIPTIONS,
+    HYPOTHETICAL_SCENARIO_LABELS,
+    HYPOTHETICAL_SCENARIO_SHOCKS,
+    StressError,
+    analyze_historical_period,
+    apply_hypothetical_shock,
 )
 
 PERCENT_METRIC_COLUMNS = (
@@ -135,6 +145,11 @@ def _format_decimal(value: float) -> str:
 def _format_inr(value: float) -> str:
     """Format a simulated INR amount (no currency conversion is implied)."""
     return f"INR {value:,.0f}"
+
+
+def _format_signed_inr(value: float) -> str:
+    """Format a signed simulated INR amount or N/A when undefined."""
+    return "N/A" if pd.isna(value) else f"INR {value:+,.0f}"
 
 
 def _hash_key(*parts: str) -> str:
@@ -769,8 +784,395 @@ def _render_benchmark_comparison(comparison, *, dataset_signature: str) -> None:
     )
 
 
+def _valid_stored_optimisation(
+    dataset_signature: str,
+    selected_assets: list[str],
+    *,
+    risk_free_rate_pct: float,
+) -> dict[str, object] | None:
+    """Return only an optimisation result that matches the current inputs."""
+    stored = st.session_state.get(f"optimisation_result_{dataset_signature}")
+    if not isinstance(stored, dict):
+        return None
+    strategy = st.session_state.get(f"optimisation_strategy_{dataset_signature}")
+    max_weight_pct = st.session_state.get(
+        f"optimisation_max_weight_{dataset_signature}"
+    )
+    if strategy not in OPTIMISATION_STRATEGIES or max_weight_pct is None:
+        return None
+    target_return_pct: float | None = None
+    if strategy == "Target return":
+        target_return_pct = st.session_state.get(
+            f"optimisation_target_return_{dataset_signature}"
+        )
+        if target_return_pct is None:
+            return None
+    signature = _optimisation_signature(
+        dataset_signature,
+        selected_assets,
+        risk_free_rate_pct=risk_free_rate_pct,
+        max_weight_pct=float(max_weight_pct),
+        strategy=str(strategy),
+        target_return_pct=target_return_pct,
+    )
+    if stored.get("signature") != signature:
+        return None
+    result = stored.get("result")
+    if result is None or not hasattr(result, "weights"):
+        return None
+    return stored
+
+
+def _render_hypothetical_stress(
+    weights: pd.Series,
+    *,
+    dataset_signature: str,
+    selected_assets: list[str],
+    initial_investment: float,
+    risk_free_rate_pct: float,
+) -> None:
+    """Render editable hypothetical shocks and their one-time impact."""
+    selection_key = _hash_key(dataset_signature, *selected_assets)
+    scenario = st.selectbox(
+        "Hypothetical scenario",
+        options=HYPOTHETICAL_SCENARIO_LABELS,
+        key=f"stress_scenario_{selection_key}",
+        help=(
+            "Preset scenarios apply the same shock to every selected asset. "
+            "Custom lets you set each asset shock independently."
+        ),
+    )
+    uniform_shock = HYPOTHETICAL_SCENARIO_SHOCKS.get(scenario)
+    if uniform_shock is None:
+        st.caption(
+            "Custom asset-level scenario: edit any shock below. Values are one-time "
+            "percentage changes, not historical returns or forecasts."
+        )
+        default_shock = 0.0
+    else:
+        st.caption(HYPOTHETICAL_SCENARIO_DESCRIPTIONS[scenario])
+        default_shock = uniform_shock * 100.0
+    st.caption(
+        "Shock inputs are assumptions about an instantaneous move. They are not "
+        "market forecasts and do not imply that such a move is likely."
+    )
+
+    editor_source = pd.DataFrame(
+        {
+            "Asset": list(weights.index),
+            "Shock (%)": [default_shock for _ in weights.index],
+        }
+    )
+    edited = st.data_editor(
+        editor_source,
+        hide_index=True,
+        width="stretch",
+        disabled=["Asset"],
+        key=f"stress_shocks_{selection_key}_{_hash_key(scenario)}",
+        column_config={
+            "Shock (%)": st.column_config.NumberColumn(
+                min_value=-100.0,
+                max_value=500.0,
+                step=1.0,
+                format="%.2f",
+            )
+        },
+    )
+    shocks = {
+        str(row["Asset"]): float(row["Shock (%)"]) / 100.0
+        for _, row in edited.iterrows()
+    }
+    scenario_name = CUSTOM_SCENARIO_LABEL if uniform_shock is None else scenario
+    try:
+        result = apply_hypothetical_shock(
+            weights,
+            shocks,
+            initial_investment=initial_investment,
+            scenario_name=scenario_name,
+        )
+    except StressError as exc:
+        st.error(f"Hypothetical stress test failed: {exc}")
+        return
+
+    metric_columns = st.columns(3)
+    metric_columns[0].metric(
+        "Estimated Portfolio Change", _format_percent(result.portfolio_impact)
+    )
+    metric_columns[1].metric(
+        "Estimated Gain / Loss", _format_signed_inr(result.monetary_change)
+    )
+    metric_columns[2].metric(
+        "Remaining Portfolio Value", _format_inr(result.remaining_value)
+    )
+    st.caption(
+        f"Starting from a hypothetical {_format_inr(result.initial_investment)} "
+        "portfolio. This is a conditional simulation on the current target weights, "
+        "not a forecast, guarantee, or historical outcome."
+    )
+
+    st.plotly_chart(
+        stress_contribution_figure(
+            result.asset_contributions,
+            title=f"Asset Impact Contribution — {result.scenario_name}",
+        ),
+        width="stretch",
+        key=f"stress_contribution_chart_{selection_key}",
+    )
+
+    comparison_rows = []
+    for label, shock in HYPOTHETICAL_SCENARIO_SHOCKS.items():
+        try:
+            scenario_result = apply_hypothetical_shock(
+                weights,
+                {str(asset): shock for asset in weights.index},
+                initial_investment=initial_investment,
+                scenario_name=label,
+            )
+        except StressError:
+            continue
+        comparison_rows.append(
+            {
+                "Scenario": label,
+                "Portfolio Change": _format_percent(
+                    scenario_result.portfolio_impact
+                ),
+                "Gain / Loss": _format_signed_inr(scenario_result.monetary_change),
+                "Remaining Value": _format_inr(scenario_result.remaining_value),
+            }
+        )
+    if comparison_rows:
+        st.markdown("**Predefined Scenario Comparison (Uniform Shocks)**")
+        st.dataframe(
+            pd.DataFrame(comparison_rows),
+            hide_index=True,
+            width="stretch",
+        )
+
+    stored = _valid_stored_optimisation(
+        dataset_signature,
+        selected_assets,
+        risk_free_rate_pct=risk_free_rate_pct,
+    )
+    if stored is None:
+        st.caption(
+            "Run a valid optimisation to compare current and optimised allocations "
+            "under the same hypothetical shocks. Stale optimisation results are ignored."
+        )
+        return
+    optimised_weights = stored["result"].weights
+    try:
+        optimised_result = apply_hypothetical_shock(
+            optimised_weights,
+            result.shocks,
+            initial_investment=initial_investment,
+            scenario_name=result.scenario_name,
+        )
+    except StressError:
+        st.caption(
+            "The optimised allocation cannot be compared under this scenario because "
+            "its assets do not match the current portfolio."
+        )
+        return
+    st.markdown("**Current vs Optimised Allocation (Same Shocks)**")
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "Allocation": ["Current", "Optimised"],
+                "Portfolio Change": [
+                    _format_percent(result.portfolio_impact),
+                    _format_percent(optimised_result.portfolio_impact),
+                ],
+                "Gain / Loss": [
+                    _format_signed_inr(result.monetary_change),
+                    _format_signed_inr(optimised_result.monetary_change),
+                ],
+                "Remaining Value": [
+                    _format_inr(result.remaining_value),
+                    _format_inr(optimised_result.remaining_value),
+                ],
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    st.caption(
+        "The optimised allocation is an in-sample model output, not a forecast or "
+        "personalised recommendation. It is only compared when a valid optimisation "
+        "matches the current dataset, assets, and risk-free rate."
+    )
+
+
+def _render_historical_stress(
+    dataset: PriceDataset,
+    weights: pd.Series,
+    *,
+    dataset_signature: str,
+    selected_assets: list[str],
+    initial_investment: float,
+    risk_free_rate_pct: float,
+    benchmark: pd.Series | None,
+    benchmark_name: str | None,
+) -> None:
+    """Render retrospective stress statistics over a selected historical window."""
+    date_column = dataset.prices["Date"]
+    selected_dates = st.date_input(
+        "Historical stress window",
+        value=(date_column.iloc[0].date(), date_column.iloc[-1].date()),
+        min_value=date_column.iloc[0].date(),
+        max_value=date_column.iloc[-1].date(),
+        key=f"stress_historical_dates_{dataset_signature}",
+        help=(
+            "Uses the dataset's actual date range. The range is re-aligned to the "
+            "selected assets; missing dates are not filled."
+        ),
+    )
+    if not isinstance(selected_dates, (tuple, list)) or len(selected_dates) != 2:
+        st.info("Select both a start and an end date for the historical window.")
+        return
+    try:
+        result = analyze_historical_period(
+            dataset.prices[["Date", *selected_assets]],
+            weights,
+            start_date=pd.Timestamp(selected_dates[0]),
+            end_date=pd.Timestamp(selected_dates[1]),
+            benchmark=benchmark,
+            benchmark_name=benchmark_name,
+            initial_investment=initial_investment,
+            risk_free_rate_annual=risk_free_rate_pct / 100.0,
+        )
+    except (StressError, MetricError, PortfolioError) as exc:
+        st.error(f"Historical stress analysis failed: {exc}")
+        return
+
+    st.caption(
+        f"{result.start_date.date()} to {result.end_date.date()} · "
+        f"{result.observation_count} aligned price observations"
+    )
+    metric_columns = st.columns(4)
+    metric_columns[0].metric(
+        "Portfolio Return", _format_percent(result.portfolio_return)
+    )
+    metric_columns[1].metric(
+        "Maximum Drawdown", _format_percent(result.max_drawdown)
+    )
+    metric_columns[2].metric(
+        "Annualised Volatility", _format_percent(result.annualised_volatility)
+    )
+    metric_columns[3].metric(
+        "Worst Single Return", _format_percent(result.worst_return)
+    )
+    value_columns = st.columns(3)
+    value_columns[0].metric("Starting Value", _format_inr(result.starting_value))
+    value_columns[1].metric("Ending Value", _format_inr(result.ending_value))
+    value_columns[2].metric(
+        "Estimated Change", _format_signed_inr(result.monetary_change)
+    )
+
+    st.markdown("**Asset Returns Over the Selected Window**")
+    st.dataframe(
+        pd.DataFrame(
+            {
+                "Asset": [str(asset) for asset in result.asset_returns.index],
+                "Return": [
+                    _format_percent(value)
+                    for value in result.asset_returns.to_numpy(dtype=float)
+                ],
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+
+    st.markdown("**Benchmark Comparison**")
+    if result.has_benchmark and result.benchmark_comparison is not None:
+        comparison = result.benchmark_comparison
+        benchmark_metrics = comparison.metrics
+        benchmark_columns = st.columns(3)
+        benchmark_columns[0].metric(
+            "Benchmark Return", _format_percent(result.benchmark_return)
+        )
+        benchmark_columns[1].metric(
+            "Benchmark Maximum Drawdown",
+            _format_percent(float(benchmark_metrics["benchmark_max_drawdown"])),
+        )
+        benchmark_columns[2].metric(
+            "Aligned Price Observations",
+            f"{comparison.aligned_price_observations}",
+        )
+        st.caption(
+            f"{result.benchmark_name or (benchmark_name or 'Benchmark')} is compared "
+            "only on dates common to the portfolio and benchmark. The benchmark is "
+            "displayed as supplied and is not verified against a real index."
+        )
+        st.caption(
+            "Portfolio minus benchmark return over aligned dates: "
+            f"{_format_percent(float(benchmark_metrics['cumulative_active_return_difference']))}."
+        )
+    elif benchmark is not None:
+        st.info(
+            "Benchmark statistics are unavailable for this window, usually because "
+            "there are too few common dates."
+        )
+    else:
+        st.caption(
+            "No benchmark is designated, so historical benchmark comparison is skipped."
+        )
+
+    for warning in result.warnings:
+        st.caption(warning)
+    st.caption(
+        "Retrospective analysis applies today's target weights over the selected period "
+        "with daily rebalancing; it is not a replay of past holdings. Past performance "
+        "is not indicative of future results, and transaction costs and taxes are excluded."
+    )
+
+
+def _render_stress(
+    dataset: PriceDataset,
+    weights: pd.Series,
+    *,
+    dataset_signature: str,
+    selected_assets: list[str],
+    initial_investment: float,
+    risk_free_rate_pct: float,
+    benchmark: pd.Series | None,
+    benchmark_name: str | None,
+) -> None:
+    """Render the Phase 06 stress-testing workflow."""
+    st.markdown(
+        "**Stress testing** estimates how the current allocation would respond to "
+        "assumed shocks or to a past period. Results are conditional analytics, not "
+        "forecasts, and no Monte Carlo simulation, VaR, or CVaR is calculated."
+    )
+    mode = st.radio(
+        "Stress-testing mode",
+        options=("Hypothetical shock", "Historical period"),
+        horizontal=True,
+        key=f"stress_mode_{dataset_signature}",
+    )
+    if mode == "Hypothetical shock":
+        _render_hypothetical_stress(
+            weights,
+            dataset_signature=dataset_signature,
+            selected_assets=selected_assets,
+            initial_investment=initial_investment,
+            risk_free_rate_pct=risk_free_rate_pct,
+        )
+    else:
+        _render_historical_stress(
+            dataset,
+            weights,
+            dataset_signature=dataset_signature,
+            selected_assets=selected_assets,
+            initial_investment=initial_investment,
+            risk_free_rate_pct=risk_free_rate_pct,
+            benchmark=benchmark,
+            benchmark_name=benchmark_name,
+        )
+
+
 def main() -> None:
-    """Render the Phase 05 PortfolioIQ dashboard."""
+    """Render the Phase 06 PortfolioIQ dashboard."""
     st.set_page_config(
         page_title="PortfolioIQ — Investment Portfolio & Risk Analyzer",
         layout="wide",
@@ -845,9 +1247,9 @@ def main() -> None:
             )
 
     st.info(
-        "Phase 05 scope: date-aligned benchmark comparison, relative performance and "
-        "rolling analytics alongside portfolio construction, risk, and optimisation. "
-        "Stress testing and report exports remain planned for later phases."
+        "Phase 06 scope: hypothetical asset shocks and retrospective historical-period "
+        "stress testing alongside portfolio construction, risk, optimisation, and "
+        "benchmark comparison. Report exports remain planned for a later phase."
     )
 
     if data_source == "Synthetic Demo Mode":
@@ -1008,6 +1410,7 @@ def main() -> None:
         optimisation_tab,
         asset_tab,
         benchmark_tab,
+        stress_tab,
     ) = st.tabs(
         [
             "Overview",
@@ -1016,6 +1419,7 @@ def main() -> None:
             "Portfolio Optimisation",
             "Asset Analysis",
             "Benchmark Comparison",
+            "Stress Testing",
         ]
     )
     with overview_tab:
@@ -1058,6 +1462,21 @@ def main() -> None:
                 benchmark_comparison,
                 dataset_signature=dataset_signature,
             )
+    with stress_tab:
+        _render_stress(
+            dataset,
+            weights,
+            dataset_signature=dataset_signature,
+            selected_assets=selected_assets,
+            initial_investment=initial_investment,
+            risk_free_rate_pct=risk_free_rate_pct,
+            benchmark=(
+                dataset.benchmark
+                if dataset.benchmark is not None and benchmark_mode == "Use benchmark"
+                else None
+            ),
+            benchmark_name=benchmark_name,
+        )
 
 
 def _optimisation_signature(
