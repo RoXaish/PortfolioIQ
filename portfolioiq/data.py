@@ -63,6 +63,7 @@ DEFAULT_DEMO_CSV_PATH = Path(__file__).resolve().parent.parent / "data" / "demo_
 
 DATE_COLUMN = "Date"
 BENCHMARK_TEMPLATE_FILENAME = "portfolioiq_benchmark_template.csv"
+ASSET_PRICE_TEMPLATE_FILENAME = "portfolioiq_asset_prices_template.csv"
 BENCHMARK_LABEL_OPTIONS: tuple[str, ...] = (
     "Nifty 50",
     "Nifty 50 TRI",
@@ -547,6 +548,19 @@ def benchmark_template_csv() -> str:
         {
             DATE_COLUMN: dates.strftime("%Y-%m-%d"),
             "BENCHMARK": [100.0, 100.5, 100.2, 101.1, 101.4],
+        }
+    )
+    return frame.to_csv(index=False)
+
+
+def asset_price_template_csv() -> str:
+    """Return a clearly generic example asset-price CSV template."""
+    dates = pd.bdate_range("2024-01-01", periods=5)
+    frame = pd.DataFrame(
+        {
+            DATE_COLUMN: dates.strftime("%Y-%m-%d"),
+            "ASSET_A": [100.0, 100.8, 100.3, 101.2, 101.5],
+            "ASSET_B": [50.0, 50.2, 49.8, 50.4, 50.6],
         }
     )
     return frame.to_csv(index=False)

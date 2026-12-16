@@ -1,4 +1,4 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 06 dashboard)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 07 dashboard)."""
 
 from __future__ import annotations
 
@@ -35,12 +35,14 @@ from portfolioiq.charts import (
     weight_vs_risk_figure,
 )
 from portfolioiq.data import (
+    ASSET_PRICE_TEMPLATE_FILENAME,
     BENCHMARK_LABEL_OPTIONS,
     BENCHMARK_TEMPLATE_FILENAME,
     SYNTHETIC_BENCHMARK_COLUMN,
     SYNTHETIC_SERIES_DESCRIPTIONS,
     DataValidationError,
     PriceDataset,
+    asset_price_template_csv,
     benchmark_template_csv,
     load_benchmark_csv,
     load_demo_dataset,
@@ -70,6 +72,19 @@ from portfolioiq.portfolio import (
     build_portfolio_analysis,
     equal_weights,
     validate_weights,
+)
+from portfolioiq.reports import (
+    HISTORICAL_MODE_LABEL,
+    HYPOTHETICAL_MODE_LABEL,
+    REPORT_FILENAME,
+    ZIP_FILENAME,
+    OptimisationReportData,
+    ReportContext,
+    ReportError,
+    StressReportData,
+    available_csv_filenames,
+    build_export_bundle,
+    describe_report_contents,
 )
 from portfolioiq.stress import (
     CUSTOM_SCENARIO_LABEL,
@@ -473,6 +488,10 @@ def _render_performance(
     initial_investment: float,
 ) -> None:
     """Render the performance tab."""
+    st.caption(
+        "Review portfolio wealth, normalised asset performance, drawdowns, the return "
+        "distribution, and the simulated investment value over the analysis period."
+    )
     st.plotly_chart(
         portfolio_wealth_figure(analysis.wealth),
         width="stretch",
@@ -518,6 +537,10 @@ def _render_performance(
 
 def _render_risk(analysis: PortfolioAnalysis) -> None:
     """Render the risk and diversification tab."""
+    st.caption(
+        "Review annualised covariance, correlation, and risk-contribution statistics for "
+        "the current target allocation."
+    )
     st.markdown("**Annualised Covariance Matrix**")
     st.dataframe(
         analysis.covariance.map(lambda value: f"{value:.6f}"),
@@ -595,16 +618,28 @@ def _render_asset_analysis(
     dataset: PriceDataset,
     *,
     risk_free_rate_pct: float,
+    summary: pd.DataFrame | None = None,
+    error: str | None = None,
 ) -> None:
     """Render the preserved Phase 02 asset-level metrics table."""
-    try:
-        summary = metrics_summary(
-            dataset.prices,
-            risk_free_rate_annual=risk_free_rate_pct / 100.0,
-        )
-    except MetricError as exc:
-        st.error(f"Could not calculate asset metrics: {exc}")
+    if summary is None and error is None:
+        try:
+            summary = metrics_summary(
+                dataset.prices,
+                risk_free_rate_annual=risk_free_rate_pct / 100.0,
+            )
+        except MetricError as exc:
+            error = str(exc)
+    if error is not None:
+        st.error(f"Could not calculate asset metrics: {error}")
         return
+    if summary is None:
+        st.error("Could not calculate asset metrics.")
+        return
+    st.caption(
+        "Compare total return, CAGR, volatility, Sharpe, drawdown, and observation counts "
+        "for each selected asset."
+    )
     st.dataframe(_format_metrics(summary), width="stretch")
     st.caption(
         "Asset-level metrics cover all investable assets in the dataset. A designated "
@@ -830,7 +865,7 @@ def _render_hypothetical_stress(
     selected_assets: list[str],
     initial_investment: float,
     risk_free_rate_pct: float,
-) -> None:
+) -> StressReportData | None:
     """Render editable hypothetical shocks and their one-time impact."""
     selection_key = _hash_key(dataset_signature, *selected_assets)
     scenario = st.selectbox(
@@ -948,6 +983,30 @@ def _render_hypothetical_stress(
             width="stretch",
         )
 
+    stress_data = StressReportData(
+        mode=HYPOTHETICAL_MODE_LABEL,
+        title=result.scenario_name,
+        summary=pd.Series(
+            {
+                "portfolio_impact": result.portfolio_impact,
+                "monetary_change": result.monetary_change,
+                "remaining_value": result.remaining_value,
+                "initial_investment": result.initial_investment,
+            }
+        ),
+        details=pd.DataFrame(
+            {
+                "Asset": [str(asset) for asset in result.weights.index],
+                "Shock": result.shocks.to_numpy(dtype=float),
+                "Contribution": result.asset_contributions.to_numpy(dtype=float),
+            }
+        ),
+        warnings=(
+            "Hypothetical shocks are deterministic assumptions, not forecasts, "
+            "probabilities, or historical outcomes.",
+        ),
+    )
+
     stored = _valid_stored_optimisation(
         dataset_signature,
         selected_assets,
@@ -958,7 +1017,7 @@ def _render_hypothetical_stress(
             "Run a valid optimisation to compare current and optimised allocations "
             "under the same hypothetical shocks. Stale optimisation results are ignored."
         )
-        return
+        return stress_data
     optimised_weights = stored["result"].weights
     try:
         optimised_result = apply_hypothetical_shock(
@@ -972,7 +1031,7 @@ def _render_hypothetical_stress(
             "The optimised allocation cannot be compared under this scenario because "
             "its assets do not match the current portfolio."
         )
-        return
+        return stress_data
     st.markdown("**Current vs Optimised Allocation (Same Shocks)**")
     st.dataframe(
         pd.DataFrame(
@@ -1000,6 +1059,7 @@ def _render_hypothetical_stress(
         "personalised recommendation. It is only compared when a valid optimisation "
         "matches the current dataset, assets, and risk-free rate."
     )
+    return stress_data
 
 
 def _render_historical_stress(
@@ -1012,7 +1072,7 @@ def _render_historical_stress(
     risk_free_rate_pct: float,
     benchmark: pd.Series | None,
     benchmark_name: str | None,
-) -> None:
+) -> StressReportData | None:
     """Render retrospective stress statistics over a selected historical window."""
     date_column = dataset.prices["Date"]
     selected_dates = st.date_input(
@@ -1118,6 +1178,47 @@ def _render_historical_stress(
             "No benchmark is designated, so historical benchmark comparison is skipped."
         )
 
+    stress_summary: dict[str, object] = {
+        "portfolio_return": result.portfolio_return,
+        "max_drawdown": result.max_drawdown,
+        "annualised_volatility": result.annualised_volatility,
+        "worst_return": result.worst_return,
+        "starting_value": result.starting_value,
+        "ending_value": result.ending_value,
+        "monetary_change": result.monetary_change,
+        "observation_count": result.observation_count,
+        "start_date": result.start_date,
+        "end_date": result.end_date,
+    }
+    if result.has_benchmark and result.benchmark_comparison is not None:
+        stress_summary.update(
+            {
+                "benchmark_name": result.benchmark_name,
+                "benchmark_return": result.benchmark_return,
+                "benchmark_max_drawdown": float(
+                    result.benchmark_comparison.metrics["benchmark_max_drawdown"]
+                ),
+                "benchmark_observations": (
+                    result.benchmark_comparison.aligned_price_observations
+                ),
+            }
+        )
+    stress_data = StressReportData(
+        mode=HISTORICAL_MODE_LABEL,
+        title=(
+            f"Historical period {result.start_date.date()} to "
+            f"{result.end_date.date()}"
+        ),
+        summary=pd.Series(stress_summary),
+        details=pd.DataFrame(
+            {
+                "Asset": [str(asset) for asset in result.asset_returns.index],
+                "Return": result.asset_returns.to_numpy(dtype=float),
+            }
+        ),
+        warnings=result.warnings,
+    )
+
     for warning in result.warnings:
         st.caption(warning)
     st.caption(
@@ -1125,6 +1226,7 @@ def _render_historical_stress(
         "with daily rebalancing; it is not a replay of past holdings. Past performance "
         "is not indicative of future results, and transaction costs and taxes are excluded."
     )
+    return stress_data
 
 
 def _render_stress(
@@ -1137,7 +1239,7 @@ def _render_stress(
     risk_free_rate_pct: float,
     benchmark: pd.Series | None,
     benchmark_name: str | None,
-) -> None:
+) -> StressReportData | None:
     """Render the Phase 06 stress-testing workflow."""
     st.markdown(
         "**Stress testing** estimates how the current allocation would respond to "
@@ -1150,44 +1252,255 @@ def _render_stress(
         horizontal=True,
         key=f"stress_mode_{dataset_signature}",
     )
-    if mode == "Hypothetical shock":
-        _render_hypothetical_stress(
+    if mode == HYPOTHETICAL_MODE_LABEL:
+        return _render_hypothetical_stress(
             weights,
             dataset_signature=dataset_signature,
             selected_assets=selected_assets,
             initial_investment=initial_investment,
             risk_free_rate_pct=risk_free_rate_pct,
+        )
+    return _render_historical_stress(
+        dataset,
+        weights,
+        dataset_signature=dataset_signature,
+        selected_assets=selected_assets,
+        initial_investment=initial_investment,
+        risk_free_rate_pct=risk_free_rate_pct,
+        benchmark=benchmark,
+        benchmark_name=benchmark_name,
+    )
+
+
+def _report_signature(dataset_signature: str, context: ReportContext) -> str:
+    """Return a signature that invalidates generated reports when inputs change."""
+    parts = [
+        dataset_signature,
+        f"investment={context.initial_investment:.10f}",
+        f"risk_free={context.risk_free_rate_pct:.10f}",
+        f"synthetic={context.is_synthetic}",
+    ]
+    for asset, weight in context.analysis.weights.items():
+        parts.append(f"weight:{asset}={float(weight):.12f}")
+    comparison = context.benchmark_comparison
+    if comparison is None:
+        parts.append("benchmark=none")
+    else:
+        parts.extend(
+            [
+                "benchmark",
+                comparison.benchmark_name,
+                str(comparison.benchmark_is_synthetic),
+                *(
+                    f"{column}={float(value):.12g}"
+                    for column, value in comparison.metrics.items()
+                ),
+            ]
+        )
+    optimisation = context.optimisation
+    if optimisation is None:
+        parts.append("optimisation=none")
+    else:
+        result = optimisation.result
+        parts.extend(
+            [
+                "optimisation",
+                result.strategy,
+                f"expected={result.expected_return:.12g}",
+                f"volatility={result.volatility:.12g}",
+                f"sharpe={result.sharpe_ratio:.12g}",
+                f"max_weight={result.max_weight:.12g}",
+                *(
+                    f"optimised:{asset}={float(weight):.12f}"
+                    for asset, weight in result.weights.items()
+                ),
+            ]
+        )
+    stress = context.stress
+    if stress is None:
+        parts.append("stress=none")
+    else:
+        parts.extend(
+            [
+                "stress",
+                stress.mode,
+                stress.title,
+                stress.summary.to_json(date_format="iso"),
+                stress.details.to_json(orient="split", date_format="iso"),
+            ]
+        )
+    return _hash_key(*parts)
+
+
+def _render_reports(
+    dataset: PriceDataset,
+    analysis: PortfolioAnalysis,
+    *,
+    dataset_signature: str,
+    initial_investment: float,
+    risk_free_rate_pct: float,
+    asset_metrics: pd.DataFrame | None,
+    asset_metrics_error: str | None,
+    benchmark_comparison,
+    benchmark_error: str | None,
+    optimisation: dict[str, object] | None,
+    stress: StressReportData | None,
+) -> None:
+    """Render explicit report generation and in-memory download controls."""
+    st.markdown(
+        "**Reports & downloads** package the current analysis into a printable HTML "
+        "report, CSV files, or a complete ZIP archive. Exports are created only after "
+        "an explicit generation action."
+    )
+    optimisation_data = None
+    if optimisation is not None:
+        result = optimisation.get("result")
+        optimised_analysis = optimisation.get("optimised_analysis")
+        if result is not None and isinstance(optimised_analysis, PortfolioAnalysis):
+            optimisation_data = OptimisationReportData(
+                result=result,
+                optimised_analysis=optimised_analysis,
+                warnings=tuple(getattr(result, "warnings", ())),
+            )
+    context = ReportContext(
+        source_name=dataset.source_name,
+        is_synthetic=dataset.is_synthetic,
+        analysis=analysis,
+        initial_investment=initial_investment,
+        risk_free_rate_pct=risk_free_rate_pct,
+        asset_metrics=asset_metrics,
+        benchmark_comparison=benchmark_comparison,
+        optimisation=optimisation_data,
+        stress=stress,
+    )
+    signature = _report_signature(dataset_signature, context)
+    state_key = f"reports_bundle_{dataset_signature}"
+    stored = st.session_state.get(state_key)
+    if isinstance(stored, dict) and stored.get("signature") != signature:
+        st.session_state.pop(state_key, None)
+        stored = None
+        st.info(
+            "Inputs changed since the last report was generated. Generate the reports "
+            "again to download the current analysis."
+        )
+
+    st.markdown("**Report contents preview**")
+    st.dataframe(
+        describe_report_contents(context),
+        hide_index=True,
+        width="stretch",
+    )
+    st.caption(
+        "Available CSV files: "
+        + ", ".join(available_csv_filenames(context))
+        + ". Optional sections and files are included only when a valid current result "
+        "exists; no stale benchmark or optimisation output is used."
+    )
+    if optimisation_data is not None:
+        st.markdown(
+            "**Valid optimisation results** are included because they match the current "
+            "dataset, selected assets, and risk-free rate."
         )
     else:
-        _render_historical_stress(
-            dataset,
-            weights,
-            dataset_signature=dataset_signature,
-            selected_assets=selected_assets,
-            initial_investment=initial_investment,
-            risk_free_rate_pct=risk_free_rate_pct,
-            benchmark=benchmark,
-            benchmark_name=benchmark_name,
+        st.caption(
+            "Optimisation results are excluded until a valid, non-stale optimisation "
+            "matches the current analysis."
         )
+    if asset_metrics_error is not None:
+        st.caption(f"Individual asset metrics are unavailable: {asset_metrics_error}")
+    if benchmark_error is not None:
+        st.caption(f"Benchmark comparison is unavailable: {benchmark_error}")
+    st.caption(
+        "The HTML report is self-contained and printable through the browser, including "
+        "Save as PDF. No PDF library or paid service is used."
+    )
+
+    if st.button(
+        "Generate Reports & Downloads",
+        type="primary",
+        key=f"generate_reports_{dataset_signature}",
+    ):
+        try:
+            bundle = build_export_bundle(context)
+        except (ReportError, ValueError) as exc:
+            st.error(f"Report generation failed: {exc}")
+        else:
+            st.session_state[state_key] = {
+                "signature": signature,
+                "bundle": bundle,
+            }
+            stored = st.session_state[state_key]
+
+    if not isinstance(stored, dict):
+        st.info(
+            "Click Generate Reports & Downloads to prepare the current analysis for "
+            "download. Nothing is written to disk or sent to an external service."
+        )
+        return
+
+    bundle = stored["bundle"]
+    st.success("Reports generated from the current analysis.")
+    main_downloads = st.columns(2)
+    main_downloads[0].download_button(
+        "Download HTML Report",
+        data=bundle.html,
+        file_name=REPORT_FILENAME,
+        mime="text/html",
+        key=f"download_report_html_{dataset_signature}",
+    )
+    main_downloads[1].download_button(
+        "Download Complete Analysis ZIP",
+        data=bundle.zip_archive,
+        file_name=ZIP_FILENAME,
+        mime="application/zip",
+        key=f"download_report_zip_{dataset_signature}",
+    )
+    with st.expander("Individual CSV downloads"):
+        for filename in available_csv_filenames(context):
+            data = bundle.csv_exports.get(filename)
+            if data is None:
+                continue
+            st.download_button(
+                filename,
+                data=data,
+                file_name=filename,
+                mime="text/csv",
+                key=f"download_{filename}_{dataset_signature}",
+            )
+    st.caption(
+        "Exports are generated entirely in memory. Do not share reports containing "
+        "private portfolio data without reviewing the contents first."
+    )
 
 
 def main() -> None:
-    """Render the Phase 06 PortfolioIQ dashboard."""
+    """Render the Phase 07 PortfolioIQ dashboard."""
     st.set_page_config(
         page_title="PortfolioIQ — Investment Portfolio & Risk Analyzer",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",
     )
 
     st.title("PortfolioIQ")
     st.caption("Investment Portfolio & Risk Analyzer")
 
     st.warning(
-        "Educational-Use Disclaimer: PortfolioIQ is an educational analytics application "
-        "under active development. It does not provide financial, investment, tax, or legal "
-        "advice, nor any personalised investment recommendations. All demonstration series "
-        "are purely synthetic."
+        "Educational-Use Disclaimer: PortfolioIQ is an educational analytics application. "
+        "It does not provide financial, investment, tax, or legal advice, nor any "
+        "personalised investment recommendations. All demonstration series are purely "
+        "synthetic."
     )
+
+    with st.expander("How to use PortfolioIQ", expanded=False):
+        st.markdown(
+            "1. Choose synthetic demo data or upload historical daily prices.\n"
+            "2. Select assets and configure equal or custom target weights.\n"
+            "3. Explore performance, risk, and diversification.\n"
+            "4. Run portfolio optimisation and optionally apply the result.\n"
+            "5. Compare against a designated benchmark.\n"
+            "6. Simulate a hypothetical shock or a historical stress period.\n"
+            "7. Generate and download the analysis report, CSV files, or ZIP archive."
+        )
 
     with st.sidebar:
         st.header("Data Source")
@@ -1214,6 +1527,13 @@ def main() -> None:
         st.caption(
             "CSV with a `Date` column followed by one or more asset price columns. "
             "Prices must be strictly positive; missing prices are rejected, not filled."
+        )
+        st.download_button(
+            "Download example asset-price CSV template",
+            data=asset_price_template_csv(),
+            file_name=ASSET_PRICE_TEMPLATE_FILENAME,
+            mime="text/csv",
+            key="asset_price_template_download",
         )
 
         uploaded_prices = None
@@ -1247,9 +1567,9 @@ def main() -> None:
             )
 
     st.info(
-        "Phase 06 scope: hypothetical asset shocks and retrospective historical-period "
-        "stress testing alongside portfolio construction, risk, optimisation, and "
-        "benchmark comparison. Report exports remain planned for a later phase."
+        "Phase 07 scope: the full educational analytics workflow, including downloadable "
+        "HTML, CSV, and ZIP analysis reports. Reports are generated only on explicit "
+        "request and use the current portfolio state."
     )
 
     if data_source == "Synthetic Demo Mode":
@@ -1403,6 +1723,16 @@ def main() -> None:
         except (BenchmarkError, MetricError, PortfolioError) as exc:
             benchmark_error = str(exc)
 
+    asset_metrics = None
+    asset_metrics_error = None
+    try:
+        asset_metrics = metrics_summary(
+            dataset.prices,
+            risk_free_rate_annual=risk_free_rate_pct / 100.0,
+        )
+    except MetricError as exc:
+        asset_metrics_error = str(exc)
+
     (
         overview_tab,
         performance_tab,
@@ -1411,6 +1741,7 @@ def main() -> None:
         asset_tab,
         benchmark_tab,
         stress_tab,
+        reports_tab,
     ) = st.tabs(
         [
             "Overview",
@@ -1420,6 +1751,7 @@ def main() -> None:
             "Asset Analysis",
             "Benchmark Comparison",
             "Stress Testing",
+            "Reports & Downloads",
         ]
     )
     with overview_tab:
@@ -1442,7 +1774,12 @@ def main() -> None:
             risk_free_rate_pct=risk_free_rate_pct,
         )
     with asset_tab:
-        _render_asset_analysis(dataset, risk_free_rate_pct=risk_free_rate_pct)
+        _render_asset_analysis(
+            dataset,
+            risk_free_rate_pct=risk_free_rate_pct,
+            summary=asset_metrics,
+            error=asset_metrics_error,
+        )
     with benchmark_tab:
         if dataset.benchmark is None:
             st.info(
@@ -1462,8 +1799,9 @@ def main() -> None:
                 benchmark_comparison,
                 dataset_signature=dataset_signature,
             )
+    stress_data = None
     with stress_tab:
-        _render_stress(
+        stress_data = _render_stress(
             dataset,
             weights,
             dataset_signature=dataset_signature,
@@ -1476,6 +1814,30 @@ def main() -> None:
                 else None
             ),
             benchmark_name=benchmark_name,
+        )
+    with reports_tab:
+        _render_reports(
+            dataset,
+            analysis,
+            dataset_signature=dataset_signature,
+            initial_investment=initial_investment,
+            risk_free_rate_pct=risk_free_rate_pct,
+            asset_metrics=asset_metrics,
+            asset_metrics_error=asset_metrics_error,
+            benchmark_comparison=(
+                benchmark_comparison
+                if benchmark_error is None
+                and dataset.benchmark is not None
+                and benchmark_mode == "Use benchmark"
+                else None
+            ),
+            benchmark_error=benchmark_error,
+            optimisation=_valid_stored_optimisation(
+                dataset_signature,
+                selected_assets,
+                risk_free_rate_pct=risk_free_rate_pct,
+            ),
+            stress=stress_data,
         )
 
 

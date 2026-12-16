@@ -1,6 +1,6 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 06** | Phase 06: Market Stress Testing & Scenario Analysis
+**Project 52 — Week 07** | Phase 07: Downloadable Reports, UI Polish & Final Quality Assurance
 
 PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
 Python and Streamlit to help users understand portfolio performance, investment risk,
@@ -20,7 +20,7 @@ and verifiable.
 
 ## Current Status vs. Planned Functionality
 
-### Implemented (Phases 01-06)
+### Implemented (Phases 01-07)
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
 - Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
@@ -68,21 +68,32 @@ and verifiable.
     disclosure instead of forward-filling.
   - Current-versus-optimised allocation comparison under identical shocks, using only a valid,
     non-stale optimisation result.
-- Streamlit dashboard with seven tabs (`Overview`, `Performance`, `Risk & Diversification`,
-  `Portfolio Optimisation`, `Asset Analysis`, `Benchmark Comparison`, `Stress Testing`), sidebar
-  data-source/risk-free/portfolio/benchmark controls, editable custom allocation table with
-  apply/reset and total/remaining feedback, an explicit optimisation-run workflow, apply/reset
-  allocation actions, comparison KPIs, wealth/relative-wealth/drawdown/rolling charts, simulated INR
-  investment value, and interactive Plotly charts.
+- Downloadable analysis reports in `portfolioiq/reports.py`:
+  - Self-contained, printable HTML report with no external scripts, fonts, or network dependencies.
+  - Individual CSV exports for allocation, performance history, financial metrics, risk
+    contributions, correlation, benchmark comparison, optimised allocation, and stress testing.
+  - Complete analysis ZIP archive containing the HTML report and every available CSV file.
+  - HTML escaping for all user-supplied text and spreadsheet formula-injection protection for CSV
+    cells, including asset names.
+  - Reports are generated only on explicit request, are invalidated when the dataset, weights,
+    risk-free rate, benchmark, optimisation, or stress inputs change, and exclude stale optimisation
+    and benchmark results.
+  - Downloadable example asset-price CSV template and concise in-app onboarding instructions.
+- Streamlit dashboard with eight tabs (`Overview`, `Performance`, `Risk & Diversification`,
+  `Portfolio Optimisation`, `Asset Analysis`, `Benchmark Comparison`, `Stress Testing`,
+  `Reports & Downloads`), sidebar data-source/risk-free/portfolio/benchmark controls, editable
+  custom allocation table with apply/reset and total/remaining feedback, an explicit
+  optimisation-run workflow, apply/reset allocation actions, comparison KPIs,
+  wealth/relative-wealth/drawdown/rolling charts, simulated INR investment value, and interactive
+  Plotly charts.
 - Streamlit application shell with demo mode, uploaded-CSV mode, validation feedback, dataset
-  overview, configurable risk-free rate, and a per-asset metrics table.
-- Foundation, ingestion, metrics, portfolio, optimisation, benchmark, stress, chart, and Streamlit
-  `AppTest` suites.
+  overview, configurable risk-free rate, onboarding guidance, and a per-asset metrics table.
+- Foundation, ingestion, metrics, portfolio, optimisation, benchmark, stress, chart, report, and
+  Streamlit `AppTest` suites.
 - Ruff linting, pytest with coverage, and GitHub Actions CI.
 
-### Planned for Phase 07+ (Not Yet Implemented)
-1. Downloadable reports and full report exports.
-2. Public deployment hardening and additional production concerns.
+### Planned for Phase 08+ (Not Yet Implemented)
+1. Public deployment hardening and additional production concerns.
 
 ---
 
@@ -98,6 +109,8 @@ Date,ALPHA_EQ,BETA_VAL,GAMMA_BND
 2023-01-04,100.71,99.45,100.23
 ```
 
+- **Template:** the sidebar provides a downloadable example asset-price CSV with generic
+  `ASSET_A`/`ASSET_B` placeholder series, not real market data.
 - **Benchmark in the same file:** provide a benchmark column name in the sidebar. That column is
   designated as the benchmark and excluded from the investable asset set.
 - **Separate benchmark file:** upload a CSV with `Date` plus one benchmark column, or specify which
@@ -328,7 +341,6 @@ rendering.
 - Mean-variance optimisation assumes a single-period quadratic utility framework and can produce
   concentrated allocations when inputs are noisy or highly correlated.
 - Transaction costs, taxes, rebalancing frictions, and estimation-error corrections are not modelled.
-- Report export is not included in this phase.
 
 ---
 
@@ -483,6 +495,51 @@ recommendation.
 
 ---
 
+## Downloadable Reports & Exports
+
+Report generation lives in `portfolioiq/reports.py` and is independent of Streamlit. It consumes
+validated analytics results and never reads uploaded files or writes to disk.
+
+### Available exports
+| Artifact | Contents |
+| --- | --- |
+| HTML report | Self-contained, printable analysis report covering metadata, allocation, performance, asset metrics, risk and diversification, benchmark comparison, optimisation, stress testing, methodology, and disclaimers |
+| `portfolio_allocation.csv` | Asset, target weight, and allocated value |
+| `portfolio_performance_history.csv` | Date, portfolio return, wealth index, and simulated value |
+| `financial_metrics.csv` | Portfolio and per-asset metrics with explicit units |
+| `risk_contributions.csv` | Weight, volatility, marginal/component/percentage risk contributions |
+| `correlation_matrix.csv` | Pearson correlation matrix with an asset index column |
+| `benchmark_comparison.csv` | Benchmark metadata and relative performance metrics (only when current) |
+| `optimised_allocation.csv` | Current versus optimised weights and changes (only when valid) |
+| `stress_testing.csv` | Stress scenario summary and per-asset details (only when current) |
+| ZIP archive | The HTML report plus every available CSV file |
+
+### Generation and invalidation
+- Exports are built **only** when the user clicks **Generate Reports & Downloads**. No report is
+  created on page load or automatic rerun.
+- Generated artifacts are held in session state and invalidated when the dataset, selected assets,
+  weights, initial investment, risk-free rate, benchmark comparison, optimisation result, or stress
+  result changes.
+- Stale benchmark and optimisation results are never included. A report includes optimisation output
+  only when it matches the current dataset, selected assets, and risk-free rate.
+- The Reports tab previews which sections and CSV files are currently available before generation.
+
+### Security and rendering
+- All user-supplied text is HTML-escaped before it is inserted into the report.
+- CSV cells beginning with `=`, `+`, `-`, or `@` (or a leading tab/carriage return) are prefixed
+  with an apostrophe to prevent spreadsheet formula injection, including asset names.
+- The HTML report contains no scripts, external links, remote fonts, or `@import` rules. Printing
+  relies on the browser's native print/Save-as-PDF support; no PDF library is used.
+- Exports are generated entirely in memory and are never written to the filesystem.
+
+### Assumptions and limitations
+- The HTML report is printable but is not a pixel-perfect paginated PDF.
+- Report contents reflect the current in-memory analysis; historical report versions are not stored.
+- Reports include the same educational-use disclaimers as the dashboard and are not investment
+  advice.
+
+---
+
 ## Architecture
 
 ```text
@@ -497,7 +554,7 @@ PortfolioIQ/
 │   ├── benchmark.py           # Date alignment, relative metrics, rolling analytics
 │   ├── stress.py              # Hypothetical cuts and historical-period stress analysis
 │   ├── charts.py              # Plotly figure builders
-│   └── reports.py             # Planned: downloadable reports
+│   └── reports.py             # HTML, CSV, and ZIP report exports
 ├── data/
 │   └── demo_prices.csv        # Persisted deterministic synthetic dataset
 ├── tests/
@@ -509,6 +566,7 @@ PortfolioIQ/
 │   ├── test_optimization.py   # Optimisation, constraints, and frontier tests
 │   ├── test_benchmark.py      # Alignment, relative metrics, and rolling tests
 │   ├── test_stress.py         # Hypothetical shocks, historical stress, and edge cases
+│   ├── test_reports.py        # HTML, CSV, ZIP, escaping, and invalidation tests
 │   └── test_charts.py         # Plotly chart builder tests
 ├── .streamlit/
 │   └── config.toml
@@ -555,8 +613,12 @@ python -m portfolioiq.data
 ```powershell
 pytest
 ruff check .
+pip check
 pytest --cov=portfolioiq --cov-report=term-missing
 ```
+
+The Phase 07 suite contains **446 passing tests** with **98% overall coverage** and **98% coverage
+for `portfolioiq/reports.py`**. These figures are measured locally on Windows with Python 3.12.4.
 
 ---
 
@@ -580,7 +642,7 @@ PortfolioIQ is intended strictly for **educational and informational purposes**.
 constitute financial advice, investment advice, or personalised investment recommendations. Past
 performance—real or synthetic—is not indicative of future results.
 
-Portfolio optimisation, benchmark comparison, and stress testing are in-sample educational
-modelling tools, not forecasts or advisory systems. Downloadable report exports are **not
-implemented** in Phase 06 and remain planned for a later phase. Past performance, real or synthetic,
-is not indicative of future results, and optimised weights are not investment recommendations.
+Portfolio optimisation, benchmark comparison, stress testing, and downloadable reports are in-sample
+educational modelling tools, not forecasts or advisory systems. Reports describe the current analysis
+and do not constitute investment advice. Past performance, real or synthetic, is not indicative of
+future results, and optimised weights are not investment recommendations.

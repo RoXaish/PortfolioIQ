@@ -114,6 +114,7 @@ def test_streamlit_phase03_dashboard_sections() -> None:
         "Asset Analysis",
         "Benchmark Comparison",
         "Stress Testing",
+        "Reports & Downloads",
     ]
     metric_labels = [metric.label for metric in at.metric]
     for label in (
@@ -450,3 +451,89 @@ def test_streamlit_stress_compares_only_valid_optimisation_results() -> None:
     assert any(
         "Run a valid optimisation" in caption.value for caption in at.caption
     )
+
+
+def test_streamlit_reports_require_explicit_generation_and_offer_downloads() -> None:
+    """The Reports tab previews contents and creates downloads only on request."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert "Reports & Downloads" in [tab.label for tab in at.tabs]
+    assert any("Report contents preview" in markdown.value for markdown in at.markdown)
+    initial_keys = {button.key for button in at.download_button}
+    assert "asset_price_template_download" in initial_keys
+    assert not any(key.endswith(signature) for key in initial_keys)
+    assert any(
+        "Click Generate Reports & Downloads" in info.value for info in at.info
+    )
+
+    at.button(key=f"generate_reports_{signature}").click()
+    at.run(timeout=60)
+
+    assert not at.exception
+    assert any("Reports generated from the current analysis" in item.value for item in at.success)
+    download_keys = {button.key for button in at.download_button}
+    assert f"download_report_html_{signature}" in download_keys
+    assert f"download_report_zip_{signature}" in download_keys
+    assert f"download_portfolio_allocation.csv_{signature}" in download_keys
+    assert f"download_benchmark_comparison.csv_{signature}" in download_keys
+    assert f"download_stress_testing.csv_{signature}" in download_keys
+    assert f"download_optimised_allocation.csv_{signature}" not in download_keys
+
+
+def test_streamlit_reports_generation_invalidates_when_inputs_change() -> None:
+    """Generated reports are discarded when the current analysis inputs change."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.button(key=f"generate_reports_{signature}").click()
+    at.run(timeout=60)
+    assert f"download_report_html_{signature}" in {
+        button.key for button in at.download_button
+    }
+
+    risk_free = next(
+        number_input
+        for number_input in at.number_input
+        if number_input.label == "Annual Risk-Free Rate (%)"
+    )
+    risk_free.set_value(2.0)
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any("Inputs changed since the last report" in info.value for info in at.info)
+    assert f"download_report_html_{signature}" not in {
+        button.key for button in at.download_button
+    }
+
+
+def test_streamlit_reports_include_valid_optimisation_after_run() -> None:
+    """A valid optimisation adds its CSV only after report regeneration."""
+    signature = _demo_signature()
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+    at.button(key=f"run_optimisation_{signature}").click()
+    at.run(timeout=60)
+    at.button(key=f"generate_reports_{signature}").click()
+    at.run(timeout=60)
+
+    assert not at.exception
+    assert f"download_optimised_allocation.csv_{signature}" in {
+        button.key for button in at.download_button
+    }
+    assert any(
+        "Valid optimisation results" in markdown.value for markdown in at.markdown
+    )
+
+
+def test_streamlit_onboarding_and_asset_template_are_available() -> None:
+    """The final application offers onboarding guidance and a price CSV template."""
+    at = AppTest.from_file(str(REPO_ROOT / "app.py"))
+    at.run(timeout=30)
+
+    assert not at.exception
+    assert any("How to use PortfolioIQ" in expander.label for expander in at.expander)
+    template = at.download_button(key="asset_price_template_download")
+    assert template.value is not None
