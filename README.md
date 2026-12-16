@@ -23,7 +23,7 @@ and verifiable.
 
 ## Feature Overview
 
-### Implemented (Phases 01-07)
+### Implemented Features
 
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
@@ -651,6 +651,14 @@ Deployment target: Streamlit Community Cloud's free tier.
 - **Python:** 3.12
 - **Live application URL:** pending deployment verification.
 
+### Deploy your own copy
+
+1. Sign in to [Streamlit Community Cloud](https://share.streamlit.io) with GitHub.
+2. Select **Create app**, then choose **Yup, I have an app**.
+3. Use repository `RoXaish/PortfolioIQ`, branch `main`, and main file path `app.py`.
+4. Select Python 3.12 in advanced settings and deploy.
+5. No secrets or environment variables are required; the synthetic demo dataset is bundled.
+
 ---
 
 ## Tests, Linting & Coverage
@@ -662,7 +670,7 @@ pip check
 pytest --cov=portfolioiq --cov-report=term-missing
 ```
 
-The Phase 07 suite contains **446 passing tests** with **98% overall coverage** and **98% coverage
+The test suite contains **446 passing tests** with **98% overall coverage** and **98% coverage
 for `portfolioiq/reports.py`**. These figures are measured locally on Windows with Python 3.12.4,
 and the same Ruff, `pip check`, and full-coverage pytest commands run in GitHub Actions CI.
 
