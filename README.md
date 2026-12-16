@@ -1,6 +1,9 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 07** | Phase 07: Downloadable Reports, UI Polish & Final Quality Assurance
+**Project 52 — Week 02** | Phase 08: GitHub Publication & Public Deployment
+
+[![CI](https://github.com/RoXaish/PortfolioIQ/actions/workflows/ci.yml/badge.svg)](https://github.com/RoXaish/PortfolioIQ/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 PortfolioIQ is a transparent, mathematically grounded financial analytics application built with
 Python and Streamlit to help users understand portfolio performance, investment risk,
@@ -18,9 +21,10 @@ and verifiable.
 
 ---
 
-## Current Status vs. Planned Functionality
+## Feature Overview
 
 ### Implemented (Phases 01-07)
+
 - Modular `portfolioiq` package (`data`, `metrics`, `portfolio`, `optimization`, `benchmark`,
   `stress`, `charts`, `reports`).
 - Reproducible, deterministic synthetic demonstration dataset (`data/demo_prices.csv`) with five
@@ -91,9 +95,23 @@ and verifiable.
 - Foundation, ingestion, metrics, portfolio, optimisation, benchmark, stress, chart, report, and
   Streamlit `AppTest` suites.
 - Ruff linting, pytest with coverage, and GitHub Actions CI.
+- Deployment-ready configuration for Streamlit Community Cloud.
 
-### Planned for Phase 08+ (Not Yet Implemented)
-1. Public deployment hardening and additional production concerns.
+---
+
+## Technology Stack
+
+| Layer | Technology |
+| --- | --- |
+| Language | Python 3.12 |
+| Application | Streamlit 1.68.0 |
+| Numerical computing | NumPy 2.5.5, SciPy 1.18.1 |
+| Data handling | pandas 3.1.2 |
+| Visualisation | Plotly 7.2.0 |
+| Optimisation | SciPy SLSQP with analytical gradients |
+| Testing | pytest 9.2.0, pytest-cov 7.1.0, Streamlit `AppTest` |
+| Quality | Ruff 0.17.7, `pip check`, GitHub Actions CI |
+| Deployment | Streamlit Community Cloud |
 
 ---
 
@@ -608,6 +626,33 @@ python -m portfolioiq.data
 
 ---
 
+## Security & Privacy
+
+- PortfolioIQ stores no user accounts, credentials, portfolio data, or analytics results on a
+  server. Uploads and generated reports exist only in the current Streamlit session.
+- CSV uploads are validated locally and are never sent to an external API or third-party service.
+- Report exports are generated in memory and are never written to the filesystem.
+- User-supplied text is HTML-escaped in reports, and CSV cells are protected against spreadsheet
+  formula injection.
+- The HTML report contains no scripts, remote fonts, or external network references.
+- No paid market-data APIs, API keys, or secrets are required or committed to the repository.
+- The bundled demonstration dataset and benchmark are synthetic and contain no private data.
+- Streamlit usage telemetry is disabled in `.streamlit/config.toml`.
+
+---
+
+## Public Deployment
+
+Deployment target: Streamlit Community Cloud's free tier.
+
+- **Repository:** https://github.com/RoXaish/PortfolioIQ
+- **Entry point:** `app.py`
+- **Branch:** `main`
+- **Python:** 3.12
+- **Live application URL:** pending deployment verification.
+
+---
+
 ## Tests, Linting & Coverage
 
 ```powershell
@@ -618,7 +663,8 @@ pytest --cov=portfolioiq --cov-report=term-missing
 ```
 
 The Phase 07 suite contains **446 passing tests** with **98% overall coverage** and **98% coverage
-for `portfolioiq/reports.py`**. These figures are measured locally on Windows with Python 3.12.4.
+for `portfolioiq/reports.py`**. These figures are measured locally on Windows with Python 3.12.4,
+and the same Ruff, `pip check`, and full-coverage pytest commands run in GitHub Actions CI.
 
 ---
 
