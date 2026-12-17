@@ -335,6 +335,8 @@ def _render_custom_allocation(
     }
     total = float(sum(raw_weights.values()))
     remaining = 100.0 - total
+    if abs(remaining) < 0.005:
+        remaining = 0.0
 
     col_total, col_remaining = st.columns(2)
     col_total.metric("Allocation total", f"{total:.2f}%")
