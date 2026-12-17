@@ -99,6 +99,26 @@ and verifiable.
 
 ---
 
+## Application Screenshots
+
+Genuine screenshots of the running Streamlit application (captured with headless Chrome at
+1440×1000):
+
+| Tab | Screenshot |
+| --- | --- |
+| Overview | ![Overview](docs/screenshots/01-overview.png) |
+| Performance | ![Performance](docs/screenshots/02-performance.png) |
+| Risk & Diversification | ![Risk & Diversification](docs/screenshots/03-risk-diversification.png) |
+| Portfolio Optimisation | ![Portfolio Optimisation](docs/screenshots/04-portfolio-optimisation.png) |
+| Asset Analysis | ![Asset Analysis](docs/screenshots/05-asset-analysis.png) |
+| Benchmark Comparison | ![Benchmark Comparison](docs/screenshots/06-benchmark-comparison.png) |
+| Stress Testing | ![Stress Testing](docs/screenshots/07-stress-testing.png) |
+| Reports & Downloads | ![Reports & Downloads](docs/screenshots/08-reports-downloads.png) |
+
+Full-size PNGs are in [`docs/screenshots/`](docs/screenshots/).
+
+---
+
 ## Technology Stack
 
 | Layer | Technology |
@@ -649,15 +669,18 @@ Deployment target: Streamlit Community Cloud's free tier.
 - **Entry point:** `app.py`
 - **Branch:** `main`
 - **Python:** 3.12
-- **Live application URL:** pending deployment verification.
+- **Preferred subdomain:** `portfolioiq` (currently unavailable — owned by an unrelated Streamlit
+  application; choose a free alternative such as `portfolioiq-roxash` during deployment).
+- **Live application URL:** pending owner-authenticated deployment on Streamlit Community Cloud.
 
 ### Deploy your own copy
 
 1. Sign in to [Streamlit Community Cloud](https://share.streamlit.io) with GitHub.
 2. Select **Create app**, then choose **Yup, I have an app**.
 3. Use repository `RoXaish/PortfolioIQ`, branch `main`, and main file path `app.py`.
-4. Select Python 3.12 in advanced settings and deploy.
+4. Select Python 3.12 in advanced settings and choose an available subdomain.
 5. No secrets or environment variables are required; the synthetic demo dataset is bundled.
+6. Deploy and replace this line with the verified live URL.
 
 ---
 
