@@ -1,6 +1,6 @@
 # PortfolioIQ — Investment Portfolio & Risk Analyzer
 
-**Project 52 — Week 02** | Phase 08: GitHub Publication & Public Deployment
+**Live application:** [https://portfolioiq-roxaish.streamlit.app/](https://portfolioiq-roxaish.streamlit.app/)
 
 [![CI](https://github.com/RoXaish/PortfolioIQ/actions/workflows/ci.yml/badge.svg)](https://github.com/RoXaish/PortfolioIQ/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -663,15 +663,15 @@ python -m portfolioiq.data
 
 ## Public Deployment
 
-Deployment target: Streamlit Community Cloud's free tier.
+PortfolioIQ is deployed publicly on Streamlit Community Cloud's free tier.
 
+- **Live application URL:** https://portfolioiq-roxaish.streamlit.app/
 - **Repository:** https://github.com/RoXaish/PortfolioIQ
 - **Entry point:** `app.py`
 - **Branch:** `main`
 - **Python:** 3.12
-- **Preferred subdomain:** `portfolioiq` (currently unavailable — owned by an unrelated Streamlit
-  application; choose a free alternative such as `portfolioiq-roxash` during deployment).
-- **Live application URL:** pending owner-authenticated deployment on Streamlit Community Cloud.
+- **Subdomain:** `portfolioiq-roxaish` (the preferred `portfolioiq` subdomain is owned by an
+  unrelated Streamlit application).
 
 ### Deploy your own copy
 
@@ -680,7 +680,7 @@ Deployment target: Streamlit Community Cloud's free tier.
 3. Use repository `RoXaish/PortfolioIQ`, branch `main`, and main file path `app.py`.
 4. Select Python 3.12 in advanced settings and choose an available subdomain.
 5. No secrets or environment variables are required; the synthetic demo dataset is bundled.
-6. Deploy and replace this line with the verified live URL.
+6. Deploy; the public app should load with the synthetic demo dataset and all eight dashboard tabs.
 
 ---
 

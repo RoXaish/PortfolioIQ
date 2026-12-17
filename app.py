@@ -1,4 +1,4 @@
-"""PortfolioIQ — Investment Portfolio & Risk Analyzer (Phase 07 dashboard)."""
+"""PortfolioIQ — Investment Portfolio & Risk Analyzer."""
 
 from __future__ import annotations
 
@@ -623,7 +623,7 @@ def _render_asset_analysis(
     summary: pd.DataFrame | None = None,
     error: str | None = None,
 ) -> None:
-    """Render the preserved Phase 02 asset-level metrics table."""
+    """Render the asset-level metrics table."""
     if summary is None and error is None:
         try:
             summary = metrics_summary(
@@ -1242,7 +1242,7 @@ def _render_stress(
     benchmark: pd.Series | None,
     benchmark_name: str | None,
 ) -> StressReportData | None:
-    """Render the Phase 06 stress-testing workflow."""
+    """Render the stress-testing workflow."""
     st.markdown(
         "**Stress testing** estimates how the current allocation would respond to "
         "assumed shocks or to a past period. Results are conditional analytics, not "
@@ -1476,7 +1476,7 @@ def _render_reports(
 
 
 def main() -> None:
-    """Render the Phase 07 PortfolioIQ dashboard."""
+    """Render the PortfolioIQ dashboard."""
     st.set_page_config(
         page_title="PortfolioIQ — Investment Portfolio & Risk Analyzer",
         layout="wide",
@@ -1567,12 +1567,6 @@ def main() -> None:
                 mime="text/csv",
                 key="benchmark_template_download_upload",
             )
-
-    st.info(
-        "Phase 07 scope: the full educational analytics workflow, including downloadable "
-        "HTML, CSV, and ZIP analysis reports. Reports are generated only on explicit "
-        "request and use the current portfolio state."
-    )
 
     if data_source == "Synthetic Demo Mode":
         try:
@@ -1933,7 +1927,7 @@ def _render_optimisation(
     selected_assets: list[str],
     risk_free_rate_pct: float,
 ) -> None:
-    """Render the Phase 04 optimisation workflow with explicit run and apply actions."""
+    """Render the optimisation workflow with explicit run and apply actions."""
     st.markdown(
         "**Constrained mean-variance optimisation** uses historical arithmetic expected "
         "returns and the annualised sample covariance matrix. All weights are long-only, "
